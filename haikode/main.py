@@ -560,8 +560,68 @@ def split_model(value: str):
     return "", (value or "").strip()
 
 
+def show_splash_screen(config: Config, provider_name: str, model: str, verbose: bool = False):
+    """Show the startup splash screen with connection diagnostics."""
+    if not verbose:
+        return
+
+    from .runtime import provider_status
+    from .providers.base import Provider
+
+    prov = config.data.get("providers", {}).get(provider_name, {})
+    base_url = prov.get("base_url", "")
+    dialect = prov.get("dialect", "openai")
+    auth_status = provider_status(config, provider_name)
+    key_source = config.key_source(provider_name)
+
+    # Get the ASCII wordmark
+    try:
+        from .tui import wordmark_rows, Glyphs
+        glyphs = Glyphs.detect()
+        wordmark = wordmark_rows(glyphs.unicode_ok)
+        wordmark_lines = []
+        for row in wordmark:
+            line = "".join(text for text, _ in row)
+            wordmark_lines.append(line)
+    except Exception:
+        wordmark_lines = [
+            "  _           _     _            _      ",
+            " | |_   __ _ (_)   | |__ ___  __| | ___ ",
+            " | ' \\ / _` || |   | / // _ \\/ _` |/ -_)",
+            " |_||_|\\__,_||_|   |_\\_\\\\___/\\__,_|\\___|",
+        ]
+
+    # Connection diagnostics
+    import urllib.parse
+    parsed_url = urllib.parse.urlparse(base_url) if base_url else None
+    host = parsed_url.netloc if parsed_url else "unknown"
+    scheme = parsed_url.scheme if parsed_url else "unknown"
+
+    # Build splash screen
+    print()
+    print("  " + "=" * 70)
+    for line in wordmark_lines:
+        print(f"  {line}")
+    print("  " + "=" * 70)
+    print()
+
+    # Connection info panel (right-aligned appearance)
+    print("  Connection Diagnostics:")
+    print(f"    Provider:     {provider_name}")
+    print(f"    Model:        {model or '(provider default)'}")
+    print(f"    Dialect:      {dialect}")
+    print(f"    Base URL:     {base_url}")
+    print(f"    Host:         {host}")
+    print(f"    Scheme:       {scheme}")
+    print(f"    Auth:         {auth_status}")
+    print(f"    Key Source:   {key_source}")
+    print()
+    print("  " + "=" * 70)
+    print()
+
+
 def build_repl(config: Config, args, cwd: str,
-               report: Optional[Callable[[str], Any]] = None):
+                report: Optional[Callable[[str], Any]] = None):
     """The one place the CLI flags become a REPL, shared by every front-end.
 
     `report` receives the startup notices (resumed, forked). It defaults to
@@ -574,6 +634,10 @@ def build_repl(config: Config, args, cwd: str,
     startup_provider = args.provider or provider
     startup_model = model
     startup_agent = args.agent
+
+    # Show splash screen if verbose flag is set
+    show_splash_screen(config, startup_provider or config.data.get("default_provider", "ollama"),
+                       startup_model, getattr(args, "verbose", False))
     # Resolve the saved route before touching credentials for a default
     # provider that may no longer be usable. The REPL owns its store later.
     if args.session or args.resume:
@@ -766,6 +830,8 @@ def build_parser() -> argparse.ArgumentParser:
                              "(implies --no-tui); see the schema in repl.py")
     parser.add_argument("--print-logs", action="store_true",
                         help="print configuration warnings to stderr")
+    parser.add_argument("-v", "--verbose", action="store_true",
+                        help="show startup splash screen with connection diagnostics")
     parser.add_argument("--no-tui", action="store_true",
                         help="use the plain REPL instead of the curses TUI")
     parser.add_argument("--yes", action="store_true",
