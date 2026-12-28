@@ -17,8 +17,9 @@ time the dialog opens — so results are cached in memory and on disk.
 
 import ipaddress
 import json
-import urllib.parse
+import tempfile
 import time
+import urllib.parse
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
@@ -241,6 +242,18 @@ class ModelCatalog:
             self._contexts[provider] = cached
         return cached.get(str(model), 0)
 
+    def efforts_for(self, provider: str, model: str) -> Optional[List[str]]:
+        """Read the latest successful listing, including a different process's
+        refresh. No network I/O when starting an agent or switching models.
+        """
+        entry = self._entries(reload=True).get(provider)
+        conf = self._providers().get(provider) or {}
+        if not isinstance(entry, dict) or entry.get("base_url") != conf.get("base_url"):
+            return None
+        efforts = entry.get("efforts")
+        levels = efforts.get(model) if isinstance(efforts, dict) else None
+        return levels if isinstance(levels, list) else None
+
     def invalidate(self, provider: Optional[str] = None):
         """Forget what has been listed, so the next models() call asks again.
 
@@ -285,17 +298,24 @@ class ModelCatalog:
             entries, err = [], (str(exc) or exc.__class__.__name__)
 
         entries = [entry for entry in (entries or []) if entry.get("id")]
-        ids = [str(entry["id"]) for entry in entries]
-        if err or not ids:
+        if err or not entries:
             self.errors[name] = err or "no models returned"
             return self._after_failure(name, base_url)
+        return self.remember_models(name, entries)
+
+    def remember_models(self, name: str, entries: List[dict]) -> List[str]:
+        """Share one successful discovery across the CLI, TUI and desktop."""
+        base_url = str((self._providers().get(name) or {}).get("base_url", ""))
+        ids = [str(entry["id"]) for entry in entries]
         self.errors.pop(name, None)
         self._ids[name] = ids
         self._fetched[name] = time.time()
         contexts = {str(entry["id"]): int(entry.get("context") or 0)
                     for entry in entries if entry.get("context")}
         self._contexts[name] = contexts
-        self._write_cache(name, base_url, ids, contexts)
+        efforts = {str(entry["id"]): entry["efforts"] for entry in entries
+                   if "efforts" in entry}
+        self._write_cache(name, base_url, ids, contexts, efforts)
         return ids
 
     def _stale(self, name: str) -> bool:
@@ -350,6 +370,11 @@ class ModelCatalog:
         if str(entry.get("base_url", "")) != base_url:
             return None
         if ttl is not None:
+            # Upgrade pre-effort ChatGPT catalogues on the next listing.
+            # They remain usable as a last-known line-up while offline.
+            if ("efforts" not in entry and
+                    (self._providers().get(name) or {}).get("dialect") == "chatgpt"):
+                return None
             try:
                 age = time.time() - float(entry.get("time", 0))
             except (TypeError, ValueError):
@@ -359,18 +384,22 @@ class ModelCatalog:
         return [str(model_id) for model_id in ids if model_id]
 
     def _write_cache(self, name: str, base_url: str, ids: List[str],
-                     contexts: Optional[Dict[str, int]] = None):
+                     contexts: Dict[str, int], efforts: Dict[str, List[str]]):
         # Re-read before writing: the whole file is rewritten, so a snapshot
         # taken when this catalogue was created would drop whatever another
         # haikode process (or a second catalogue) cached in the meantime.
         entries = self._entries(reload=True)
         entries[name] = {"time": time.time(), "base_url": base_url,
                          "models": list(ids),
-                         "context": dict(contexts or {})}
+                         "context": contexts, "efforts": efforts}
         payload = {"version": CACHE_VERSION, "providers": entries}
         try:
             self._cache_path.parent.mkdir(parents=True, exist_ok=True)
-            self._cache_path.write_text(json.dumps(payload, indent=2))
+            # A concurrent desktop effort lookup must see a complete snapshot.
+            with tempfile.TemporaryDirectory(dir=self._cache_path.parent) as scratch:
+                staged = Path(scratch) / self._cache_path.name
+                staged.write_text(json.dumps(payload, indent=2))
+                staged.replace(self._cache_path)
         except OSError:
             pass  # a read-only settings directory must not break the dialog
 

@@ -245,10 +245,14 @@ def build_provider(config: Any, name: Optional[str] = None) -> Provider:
         from .providers.subscription import (ChatGPTSubscriptionProvider,
                                              SuperGrokSubscriptionProvider)
         store = OAuthStore.for_config(_credential_source(config))
-        cls = (ChatGPTSubscriptionProvider if dialect == "chatgpt"
-               else SuperGrokSubscriptionProvider)
-        return cls(store, prov.get("base_url", ""),
-                   stall_timeout=_stall(prov))
+        if dialect == "chatgpt":
+            from .models import ModelCatalog
+            catalog = ModelCatalog(_credential_source(config))
+            return ChatGPTSubscriptionProvider(
+                store, prov.get("base_url", ""), stall_timeout=_stall(prov),
+                effort_lookup=lambda model: catalog.efforts_for(selected, model))
+        return SuperGrokSubscriptionProvider(
+            store, prov.get("base_url", ""), stall_timeout=_stall(prov))
 
     key = config.get_api_key(selected)
     if dialect == "anthropic":

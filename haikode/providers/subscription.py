@@ -27,13 +27,16 @@ class ChatGPTSubscriptionProvider(Provider):
     name = "chatgpt"
     GPT56_EFFORTS = ("none", "low", "medium", "high", "xhigh", "max")
     LEGACY_EFFORTS = ("low", "medium", "high")
+    # /models also describes Codex client modes. Only the fixed levels
+    # below can be passed as reasoning.effort to /responses.
+    WIRE_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 
     def __init__(self, store: OAuthStore, base_url: str = CHATGPT_API_BASE,
                  retry: Optional[RetryPolicy] = None,
                  timeout: int = DEFAULT_TIMEOUT,
                  connect_timeout: Optional[float] = None,
                  stall_timeout: Optional[float] = None,
-                 abort=None, reasoning_effort: str = "medium"):
+                 abort=None, reasoning_effort: str = "medium", effort_lookup=None):
         self.store = store
         self.base_url = base_url.rstrip("/")
         self.session_id = str(uuid.uuid4())
@@ -45,6 +48,7 @@ class ChatGPTSubscriptionProvider(Provider):
         self.stall_timeout = stall_timeout
         self.abort = abort
         self.reasoning_effort = reasoning_effort
+        self._effort_lookup = effort_lookup
 
     def context_limit(self, model: str, configured: int) -> tuple:
         """ChatGPT's Codex backend has lower effective limits than public API."""
@@ -72,6 +76,11 @@ class ChatGPTSubscriptionProvider(Provider):
         return window, "context window"
 
     def reasoning_efforts(self, model: str) -> tuple:
+        if self._effort_lookup is not None:
+            levels = self._effort_lookup(model)
+            if levels is not None:
+                return tuple(dict.fromkeys(level for level in levels
+                                           if level in self.WIRE_EFFORTS))
         if "gpt-5.6" in (model or "").lower():
             return self.GPT56_EFFORTS
         return self.LEGACY_EFFORTS
@@ -79,6 +88,15 @@ class ChatGPTSubscriptionProvider(Provider):
     def set_reasoning_effort(self, effort: str, model: str) -> str:
         value = (effort or "").strip().lower()
         allowed = self.reasoning_efforts(model)
+        if self.reasoning_effort not in allowed:
+            # A configured default or previous model may have disappeared.
+            self.reasoning_effort = ""
+        if value in ("ultra", "persistent"):
+            mode = ("automatic task delegation" if value == "ultra"
+                    else "long-running execution")
+            raise ValueError(f"{value} requires {mode} in Codex. "
+                             "Available ChatGPT effort levels: "
+                             + (", ".join(allowed) or "none"))
         if value not in allowed:
             raise ValueError("reasoning effort must be one of "
                              + ", ".join(allowed))
@@ -241,11 +259,13 @@ class ChatGPTSubscriptionProvider(Provider):
             # independent reads/searches into separate provider rounds even
             # though every system prompt asks the model to batch them.
             "parallel_tool_calls": True,
-            "reasoning": {"effort": self.reasoning_effort, "summary": "auto"},
+            "reasoning": {"summary": "auto"},
             "store": False,
             "stream": True,
             "include": ["reasoning.encrypted_content"],
         }
+        if self.reasoning_effort:
+            payload["reasoning"]["effort"] = self.reasoning_effort
         # Responses API numbers its output items; tool calls are keyed by that
         # index so fragments reassemble in the agent's accumulator.
         calls: dict = {}
