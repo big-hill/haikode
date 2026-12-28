@@ -36,22 +36,11 @@ haikode doctor                # what is configured and what is broken
 
 ---
 
-## The test suite fails 4 tests on purpose
+## Test baseline
 
-Before you conclude the project is broken: `python3 -m unittest discover -s
-tests -t . -b` reports **4 failures, all in `tests/test_wiring_audit.py`**,
-and that is the expected result. Any other failure is a real one. (`-b`
-buffers the deliberate canary noise some passing tests print; without it
-the clean summary is followed by output that looks like trouble.)
-
-Those 4 are executable bug reports. Each names a palette or config seam that
-exists, is tested in isolation and is reachable from nothing. They are kept
-failing rather than deleted so the gap is visible in every run instead of
-living in a stale TODO. Fixing one should make its test pass without the test
-being weakened.
-
-The count is the same on macOS and on Haiku. See
-[issue #4](https://github.com/big-hill/haikode/issues/4) for the list.
+Run `HAI_DISABLE_KEYSTORE=1 python3 scripts/ci_baseline.py` to check the
+full suite. All checks must pass, including the wiring audit for
+[issue #4](https://github.com/big-hill/haikode/issues/4). Platform skips vary.
 
 ---
 
@@ -60,7 +49,7 @@ The count is the same on macOS and on Haiku. See
 | Need | How |
 |---|---|
 | Haiku R1/beta5 or newer | hrev57937 is the reference machine |
-| Python 3.10+ | `pkgman install python3` |
+| Python 3.14 preferred, 3.10 still supported | `pkgman` resolves the HPKG dependency. For a new source install use `pkgman install python3.14`. |
 | TLS root certificates | `pkgman install ca_root_certificates` — **not installed by default**; without it every request fails with `CERTIFICATE_VERIFY_FAILED` |
 | `sqlite3` module | ships with Haiku's python3; without it sessions are disabled |
 | `curses` module | ships with Haiku's python3; without it you get the REPL |
@@ -117,13 +106,22 @@ bin/hai                     -> haikode      compatibility name
 bin/haikode-desktop         -> ../apps/…    desktop app on $PATH
 bin/hai-desktop             -> ../apps/…    compatibility name
 bin/hai-keystore                            BKeyStore helper
-lib/python3.10/vendor-packages/haikode/     the Python package
+lib/python3.14/vendor-packages/haikode/     the Python package (3.14 build)
 data/deskbar/menu/Applications/haikode      Deskbar entry
 ```
 
-`vendor-packages` is already on the stock `python3.10` search path, so the
-packaged launcher needs no `PYTHONPATH`. Remove it again with
-`pkgman uninstall haikode`.
+The builder prefers `python3.14` and uses `python3.10` when only that
+version is available. To build for an older system on a machine with both,
+run `HAIKODE_PACKAGE_PYTHON=3.10 scripts/build-hpkg.sh build/legacy`.
+That build uses `lib/python3.10/vendor-packages`. An explicit target must
+be installed on the build machine.
+
+Each HPKG requires its selected interpreter. Both `haikode` and `hai` use
+that exact command even if a system update changes `python3`.
+By default they run in isolated mode so a local checkout or inherited
+`PYTHONPATH` cannot shadow the package. To run a checkout explicitly,
+set `HAIKODE_HOME` to its root (the older `HAI_HOME` also works).
+Remove the package with `pkgman uninstall haikode`.
 
 ### Developer install (a source checkout that runs)
 
@@ -210,6 +208,18 @@ one notice on stderr.
 `zen` needs no personal key at all, which makes it the cheapest way to smoke
 test a fresh install: `haikode -p zen "hello"`.
 
+For `chatgpt`, run `haikode models chatgpt --refresh` to update the
+model list and its reasoning levels. Use `/effort` to see the fixed levels
+for the selected model and `/effort max` when it is listed. The desktop
+effort menu uses the same catalogue. Offline, the last successful listing
+for that endpoint remains available. Models without level metadata use the
+built-in defaults.
+
+The ChatGPT catalogue can include Codex modes such as `ultra` (automatic
+task delegation) and `persistent` (long-running work). The Responses endpoint
+rejects these as fixed reasoning efforts. haikode excludes them from the
+selector and never translates them to `max`.
+
 `/effort` works on the `anthropic` profile too. On current models it sends
 the API's own `output_config.effort` together with adaptive thinking
 (low/medium/high/xhigh/max; the accepted levels differ by model). Older
@@ -227,7 +237,7 @@ builds reject the parameter entirely, and Ollama's endpoint takes
 measured offers no levels; give it its own list to enable the control:
 
 ```json
-{"providers": {"tower": {"base_url": "http://tower:11434/v1",
+{"providers": {"local": {"base_url": "http://localhost:11434/v1",
                          "reasoning_efforts": ["low", "high"],
                          "reasoning_effort": "high"}}}
 ```
@@ -316,7 +326,7 @@ Sub-commands:
   haikode doctor [DIR]
   haikode login <provider>
   haikode provider [list | add | remove | default]
-  haikode session  [list | show | export | import | delete | rename | fork]
+  haikode session  [list | show | export | import | unarchive | delete | rename | fork]
   haikode models   [PROVIDER] [--json] [--refresh]
   haikode agent    [NAME] [--json]
   haikode export   [ID] [-f markdown|text|json] [-o FILE]
@@ -421,6 +431,8 @@ haikode session list --json          # id, title, message_count, updated, …
 haikode session show <id>            # header, tool counts, files touched, tokens
 haikode session export <id> -f markdown -o notes.md
 haikode session rename <id> New title
+haikode session list --all           # include archived sessions
+haikode session unarchive <id>       # restore a session to the default list
 haikode session delete <id>
 haikode session fork <id>            # branch a conversation without running it
 
@@ -468,10 +480,10 @@ transcript.
 | `/resume <id>` ◆ | resume a session by id |
 | `/fork [id]` | continue in a copy, leaving the original untouched |
 | `/rename <title>` | rename the current session |
-| `/archive` | archive the current session |
+| `/archive` | hide the current session until restored with `haikode session unarchive <id>` |
 | `/export [path] [markdown\|text\|json]` | render or write the transcript |
 | `/compact [keep\|undo]` | fold old messages into a summary, or restore the latest manual fold |
-| `/undo` | revert the file changes made by the last run |
+| `/undo` | revert the last turn and its file changes |
 | `/todos` | show the agent's current task list |
 | `/farewell [on\|off]` | exit with a model-written haiku; `on` makes every exit do it |
 
@@ -485,7 +497,7 @@ transcript.
 | `/models [provider]` | list what the providers actually offer |
 | `/provider` ◆ | switch provider |
 | `/provider add\|remove\|default …` | manage profiles |
-| `/login [provider]`, `/logout [provider]` | credentials |
+| `/login [provider]`, `/logout <provider>` | credentials |
 | `/keys` | credential status per provider |
 | `/effort [level\|next]` | inspect or change reasoning effort for this live session |
 
@@ -523,6 +535,7 @@ host and how many attempts stood behind the one red line.
 | `/reload` | apply external config-file edits without losing the conversation |
 | `/context` | context-window usage breakdown |
 | `/usage`, `/cost` | token usage for this session |
+| `/cost INPUT OUTPUT [CACHE_READ CACHE_WRITE]` | estimate the whole session at the supplied USD rates per million tokens |
 | `/tools` | tools available to the agent |
 | `/mcp` | MCP servers: connection state, tools, warnings |
 | `/permissions` | what tools may do without asking |
@@ -534,6 +547,27 @@ host and how many attempts stood behind the one red line.
 TUI-only additions: `/commands` (or `/palette`) opens the command palette,
 `/keybinds` opens the keybinding list, `/expand` toggles folded tool output,
 `/redraw` repaints the screen.
+
+Press `ctrl+p` and search by action name, such as **New session** or
+**List models**. Some commands also appear under their slash names.
+Enter runs the selection. Esc returns from a form or picker to the filtered
+list, then closes the palette. Close the dialog to answer a pending
+permission request. Rename session keeps your draft intact. Export
+session displays the transcript. Use `/export <path>` to save it to a file.
+
+In **Login**, enter the provider name. For API keys, press Tab to reach
+the masked field. For device-code providers, press Enter. Typing `/login`
+at the prompt uses the active provider. Logout removes saved credentials
+for the provider you name. Environment variables remain in effect.
+
+Set default provider switches the current session and saves the choice
+for new sessions. Finish or interrupt the current turn before switching
+sessions, agents, models or providers, compacting or archiving. Once
+compaction, a switch or a credential write starts, wait for it to finish.
+
+Undo uses a saved turn boundary even when the last turn changed no files.
+In older sessions, undo stops if it cannot distinguish the last turn
+from earlier work. Starting a new conversation clears temporary grants.
 
 `@path` anywhere in a prompt inlines that file, so the model sees it without
 spending a tool call. `Tab` completes an active slash command; elsewhere it
@@ -562,6 +596,8 @@ leader is armed.
 | `ctrl+x a` | agent list |
 | `tab` / `shift+tab` | next / previous agent |
 | `ctrl+x c` | compact the session |
+| `ctrl+x u` | undo the last turn and its edits while idle |
+| `ctrl+x x` | display the exported transcript |
 | `f2` / `shift+f2` | next / previous recently used model |
 | `ctrl+t` | cycle the active model's reasoning effort |
 | `pageup`, `ctrl+alt+b` | scroll transcript up a page |
@@ -616,7 +652,7 @@ swallow your next key.
 | `ctrl+e` | end of line |
 | `ctrl+k` / `ctrl+u` | delete to end / start of line |
 | `ctrl+w` | delete word backwards |
-| `ctrl+r` | rename the current session |
+| `ctrl+r` | open Rename session and keep the draft |
 | `ctrl+o` | expand folded tool output |
 | `ctrl+l` | redraw |
 
@@ -630,10 +666,15 @@ comma-separated list of chords, and `"none"` (or `false`) unbinds:
   "keybinds": {
     "leader": "ctrl+g",
     "model_list": "<leader>m,f3",
+    "model_cycle_favorite": "f6",
+    "model_cycle_favorite_reverse": "f7",
     "model_provider_list": "none"
   }
 }
 ```
+
+The two favourite shortcuts have no default binding. In this example, F6
+and F7 cycle through favourites saved with Ctrl+F in the model dialog.
 
 Unbinding hands the chord back to the prompt — that is how you get `ctrl+a` to
 mean line-start again. Unknown names and unusable chords become warnings shown
@@ -700,7 +741,10 @@ up in `/status` and `doctor`.
 
 `/init` scaffolds one, then asks the model to write `AGENTS.md`.
 
-> `theme` and `username` are accepted and validated but not yet acted on.
+The TUI reads `theme` from the global or project config. Use `"mono"` to
+disable colour or `"light"` for darker accents on a light terminal background.
+Other values keep the default colours. Use `/reload` after editing the file.
+`username` is accepted but has no effect yet.
 
 ### `AGENTS.md`
 
@@ -847,6 +891,10 @@ it — anything written before a `*` is dead:
 { "permission": { "bash": { "*": "ask", "git status": "allow", "rm *": "deny" } } }
 ```
 
+When a permission prompt appears, pause typing until the choices appear.
+The TUI discards input during this short pause to keep a paste or a search
+from approving a tool. Esc rejects the request immediately.
+
 Answering **always** grants a pattern for the rest of the session and can be
 persisted. When a project config supplied the merged view, persisting writes
 only the rules *you added this session*, onto your own config — a checked-in
@@ -966,7 +1014,7 @@ it behaves accordingly.
 wordmark: thirty-one in all — Matsuo Bashō, Yosa Buson and Kobayashi Issa in
 this project's own renderings (their originals are centuries free; published
 English translations are not, which is why these are ours), alongside
-originals signed *botfred, 2026*. Every poem is attributed on screen. On a
+originals written in 2026. Every poem is attributed on screen. On a
 small terminal the poem is the first thing to yield — it never costs you a
 line of facts.
 
@@ -1044,7 +1092,11 @@ After a response it uses the provider's latest input/cache/output/reasoning
 counts rather than cumulative session totals; before the first response it uses
 a local estimate. `/context` names the source of the model's window and breaks
 usage down (system prompt, instructions, memory, tool schemas, history);
-`/usage` and `/cost` report what the session has spent.
+`/usage` and `/cost` report session usage. For example, `/cost 2 4` prices
+input at $2 and output (including reasoning) at $4 per million tokens.
+Supply both cache rates to include cache reads and writes. This estimate uses
+one set of rates across all models in the session. It does not change usage
+records. Provider-reported reply counts survive session forks.
 
 When the history no longer fits its budget, the provider-facing view folds old
 turns into a model-written summary while the lossless raw transcript remains in
@@ -1112,7 +1164,7 @@ to `python3 -m haikode.configtool` for every config and key operation. No
 localhost server is involved anywhere.
 
 Both native launch paths share a runtime resolver: it checks Python 3.10+
-and module availability, preferring the packaged Python 3.10 and discovering
+and module availability, trying Python 3.14 first, then 3.10, and discovering
 other versioned interpreters on PATH when needed. An unversioned `python3`
 command is not required. Developer source trees must be selected explicitly
 with `HAI_PYTHONPATH`; a stale checkout is never selected implicitly.
@@ -1147,8 +1199,7 @@ sh -n scripts/install-on-haiku.sh scripts/haikode-launcher scripts/build-hpkg.sh
 HAI_DISABLE_KEYSTORE=1 python3 -m unittest discover -s tests -t . -p "test_*.py" -b
 ```
 
-2521 tests as of 2026-08-18, stdlib `unittest`, no network. Four
-documented wiring-audit failures and four skips are expected.
+The suite uses stdlib `unittest`. See the [test baseline](#test-baseline).
 `HAI_DISABLE_KEYSTORE=1` skips the native helper so the suite never blocks on
 Haiku's keyring approval dialog.
 
@@ -1175,8 +1226,9 @@ Deploying to Haiku (`scp -r` hangs on some setups; tar over ssh does not):
 tar czf - haikode tests | ssh user@haiku "cd ~/haikode && tar xzf -"
 ```
 
-Rules for contributions: Python 3.10, standard library only, no YAML library,
-type hints on public functions, docstrings that explain *why*, no emoji.
+Keep contributions compatible with Python 3.10 and 3.14. Use only the
+standard library. Add type hints to public functions and docstrings that
+explain *why*. Avoid emoji.
 
 ### Layout
 
