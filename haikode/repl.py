@@ -29,7 +29,7 @@ from typing import Any, Dict, List, Optional
 
 from .config import Config
 from .permission import Permissions
-from .runtime import build_agent, provider_status
+from .runtime import build_agent, default_parallel_limit, parallel_limit, provider_status
 from .turn import TurnController, TurnResult
 from .turn import resume_note as turn_resume_note
 
@@ -137,6 +137,9 @@ def _summarize_args(name: str, args: dict) -> str:
         return str(args.get("path", "."))
     if name == "webfetch":
         return str(args.get("url", ""))
+    if name == "parallel_tasks":
+        from .tool.parallel import batch_title
+        return batch_title(args)
     if name == "task":
         return str(args.get("description", ""))
     if name == "todowrite":
@@ -250,6 +253,7 @@ class REPL:
         self.agent_name = agent_name
         self.model_override = model
         self.reasoning_effort_override = reasoning_effort
+        self.parallel_override = None
         self.print_logs = print_logs
         self.permissions = Permissions(
             config=config,
@@ -306,6 +310,8 @@ class REPL:
                                  agent_name=self.agent_name,
                                  model=self.model_override,
                                  reasoning_effort=self.reasoning_effort_override)
+        if self.parallel_override is not None:
+            self.agent.parallel_limit = self.parallel_override
         self.project = self.agent.project
         self.agent_name = self.agent.agent_name
         self.model = self.agent.model
@@ -563,6 +569,7 @@ class REPL:
              "exit with a model-written haiku; 'on' makes every exit do it"),
             ("permissions", self._cmd_permissions, "show permission rules"),
             ("reasoning", self._cmd_reasoning, "toggle reasoning display"),
+            ("parallel", self._cmd_parallel, "parallel workers (N, off, auto)"),
             ("effort", self._cmd_effort, "show or set model reasoning effort"),
             ("steer", self._cmd_steer, "show, edit or drop pending steering"),
             ("yolo", self._cmd_yolo, "toggle bypassing every permission gate"),
@@ -909,6 +916,25 @@ class REPL:
         self._show_reasoning = not self._show_reasoning
         return f"Reasoning display {'on' if self._show_reasoning else 'off'}."
 
+    def _cmd_parallel(self, arg):
+        value = arg.strip().lower()
+        if value:
+            try:
+                self.parallel_override = (None if value == "auto" else
+                                          0 if value == "off" else parallel_limit(value))
+            except ValueError:
+                return "[error] Usage: /parallel N | off | auto"
+            self.agent.parallel_limit = (default_parallel_limit(self.config)
+                                         if self.parallel_override is None
+                                         else self.parallel_override)
+        limit = self.agent.parallel_workers
+        if not limit:
+            return "Parallel tasks off. Use /parallel N to enable it."
+        if not self.agent.parallel_available():
+            return "Parallel tasks unavailable. Check task tools and permissions."
+        return (f"Up to {limit} concurrent agents. Extra tasks queue. "
+                "Each agent uses additional model calls.")
+
     def _cmd_effort(self, arg):
         choices = tuple(self.agent.reasoning_efforts())
         if not choices:
@@ -928,6 +954,8 @@ class REPL:
         except ValueError as exc:
             return f"[error] {exc}"
         self.reasoning_effort_override = applied
+        if applied == "ultra" and self.agent.provider.name == "chatgpt":
+            return "Ultra active at max effort. /parallel: " + self._cmd_parallel("")
         return (f"Reasoning effort -> {applied} for this live session. "
                 "Set providers.<name>.reasoning_effort in config.json and "
                 "run /reload to make it the session default.")
@@ -1194,6 +1222,8 @@ class REPL:
                 self.config, provider, self.cwd, permissions=permissions,
                 agent_name=agent_name, model=model,
                 reasoning_effort=self.reasoning_effort_override)
+            if self.parallel_override is not None:
+                candidate.parallel_limit = self.parallel_override
             if agent_name and candidate.agent_name != agent_name:
                 raise ValueError("saved agent '%s' is no longer available" % agent_name)
             # A changed agent definition must not replace the saved model.

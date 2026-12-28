@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
 from ..permission import PermissionRequest
-from ..schema import ToolAborted
+from ..schema import PermissionDenied, ToolAborted
 
 
 @dataclass
@@ -91,6 +91,10 @@ class ToolContext:
         # Files the model has read this session — edit/write require this
         # (same guard opencode uses to stop blind overwrites).
         self.read_files: set = set()
+        # Parallel workers have an exclusive set of resolved file paths.
+        # None keeps the ordinary tool and permission checks for other callers.
+        self.write_scope: Optional[frozenset] = None
+        self.save_worker_snapshot = None
         # Files touched this run, for session revert (phase 6).
         self.modified_files: Dict[str, Optional[str]] = {}
         self.todos: List[Dict[str, str]] = []
@@ -252,15 +256,33 @@ class ToolContext:
         except ValueError:
             return str(path)
 
+    def check_write(self, path: Path) -> None:
+        if self.write_scope is None:
+            return
+        if path not in self.write_scope or path.resolve() != path:
+            raise PermissionDenied(f"{self.relative(path)} is outside this agent's assignment")
+        if path.exists() and not path.is_file():
+            raise PermissionDenied("Workers may change only regular files")
+
     def record_original(self, path: Path):
         """Remember a file's pre-edit content once, so a run can be reverted."""
+        # Recheck after the approval dialog, including repeated writes.
+        self.check_write(path)
         key = str(path)
         if key in self.modified_files:
             return
         try:
-            self.modified_files[key] = path.read_text(errors="replace") if path.exists() else None
-        except OSError:
-            self.modified_files[key] = None
+            # Undo must restore CRLF and mixed line endings byte for byte.
+            # A worker must be able to save the original before replacing it.
+            errors = "strict" if self.write_scope is not None else "replace"
+            with path.open(encoding="utf-8", errors=errors, newline="") as source:
+                original = source.read()
+        except FileNotFoundError:
+            original = None
+        if self.write_scope is not None and self.save_worker_snapshot is not None:
+            self.save_worker_snapshot(key, original)
+            self.check_abort()
+        self.modified_files[key] = original
 
 
 class Tool:

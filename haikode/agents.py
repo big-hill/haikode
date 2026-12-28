@@ -54,7 +54,7 @@ MAX_AGENT_FILES = 128
 WRITE_PERMISSIONS = ("edit", "write", "bash")
 
 # The read-only tool set for plan mode, and the search set for subagents.
-PLAN_TOOLS = ["glob", "grep", "list", "read", "task", "todowrite",
+PLAN_TOOLS = ["glob", "grep", "list", "read", "task", "parallel_tasks", "todowrite",
               "plan_exit", "question"]
 SEARCH_TOOLS = ["bash", "glob", "grep", "list", "read", "webfetch"]
 

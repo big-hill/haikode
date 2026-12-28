@@ -79,8 +79,11 @@ class ChatGPTSubscriptionProvider(Provider):
         if self._effort_lookup is not None:
             levels = self._effort_lookup(model)
             if levels is not None:
-                return tuple(dict.fromkeys(level for level in levels
-                                           if level in self.WIRE_EFFORTS))
+                fixed = tuple(dict.fromkeys(level for level in levels
+                                            if level in self.WIRE_EFFORTS))
+                if "ultra" in levels and "max" in fixed:
+                    return fixed + ("ultra",)
+                return fixed
         if "gpt-5.6" in (model or "").lower():
             return self.GPT56_EFFORTS
         return self.LEGACY_EFFORTS
@@ -91,10 +94,8 @@ class ChatGPTSubscriptionProvider(Provider):
         if self.reasoning_effort not in allowed:
             # A configured default or previous model may have disappeared.
             self.reasoning_effort = ""
-        if value in ("ultra", "persistent"):
-            mode = ("automatic task delegation" if value == "ultra"
-                    else "long-running execution")
-            raise ValueError(f"{value} requires {mode} in Codex. "
+        if value == "persistent":
+            raise ValueError("persistent requires long-running execution in Codex. "
                              "Available ChatGPT effort levels: "
                              + (", ".join(allowed) or "none"))
         if value not in allowed:
@@ -102,6 +103,21 @@ class ChatGPTSubscriptionProvider(Provider):
                              + ", ".join(allowed))
         self.reasoning_effort = value
         return value
+
+    @property
+    def default_parallel_workers(self):
+        return 2 if self.reasoning_effort == "ultra" else 0
+
+    def parallel_worker(self, model: str):
+        """A separate Responses session on the same account and endpoint."""
+        return ChatGPTSubscriptionProvider(
+            self.store, self.base_url, retry=self.retry, timeout=self.timeout,
+            connect_timeout=self.connect_timeout, stall_timeout=self.stall_timeout,
+            abort=self.abort, effort_lookup=self._effort_lookup,
+            reasoning_effort=self._wire_effort())
+
+    def _wire_effort(self):
+        return "max" if self.reasoning_effort == "ultra" else self.reasoning_effort
 
     def invalidate_auth(self) -> None:
         """Force the next request to re-read the credential file.
@@ -265,7 +281,9 @@ class ChatGPTSubscriptionProvider(Provider):
             "include": ["reasoning.encrypted_content"],
         }
         if self.reasoning_effort:
-            payload["reasoning"]["effort"] = self.reasoning_effort
+            # Ultra is implemented by the agent loop. Both the coordinator
+            # and its workers make ordinary, independently metered max calls.
+            payload["reasoning"]["effort"] = self._wire_effort()
         # Responses API numbers its output items; tool calls are keyed by that
         # index so fragments reassemble in the agent's accumulator.
         calls: dict = {}

@@ -56,10 +56,10 @@ class ChatGPTEfforts(unittest.TestCase):
             self.assertEqual(configtool.main([command, "chatgpt", *args]), 0)
         return output.getvalue().splitlines()
 
-    def test_desktop_lists_only_wire_efforts_for_the_selected_model(self):
+    def test_desktop_lists_supported_efforts_and_local_modes(self):
         self.assertIn(ASTRA, self.bridge("models"))
         self.assertEqual(self.bridge("efforts", ASTRA),
-                         ["low", "medium", "high", "xhigh", "max"])
+                         ["low", "medium", "high", "xhigh", "max", "ultra"])
         self.assertEqual(self.bridge("efforts", "other"), ["low", "medium"])
         self.assertEqual(self.bridge("efforts", "legacy"), ["low", "medium", "high"])
         self.fetch.assert_called_once()
@@ -72,8 +72,8 @@ class ChatGPTEfforts(unittest.TestCase):
         catalog.models("chatgpt", refresh=True)
         self.assertEqual(catalog.context_for("chatgpt", ASTRA), 200000)
         client.set_reasoning_effort("max", ASTRA)
-        with self.assertRaisesRegex(ValueError, "delegation"):
-            client.set_reasoning_effort("ultra", ASTRA)
+        with self.assertRaisesRegex(ValueError, "long-running"):
+            client.set_reasoning_effort("persistent", ASTRA)
         with patch.object(client, "_headers", return_value={}), \
                 patch("haikode.providers.subscription.sse_json_events",
                       return_value=iter(())) as stream:
@@ -92,8 +92,8 @@ class ChatGPTEfforts(unittest.TestCase):
         self.assertIn(ASTRA, repl.handle_command("/models chatgpt"))
         self.assertIn("xhigh", repl.handle_command("/effort"))
         self.assertIn("live session", repl.handle_command("/effort max"))
-        self.assertIn("delegation", repl.handle_command("/effort ultra"))
-        self.assertEqual(repl.agent.reasoning_effort, "max")
+        self.assertIn("parallel", repl.handle_command("/effort ultra"))
+        self.assertEqual(repl.agent.reasoning_effort, "ultra")
         repl.handle_command("/model chatgpt/other")
         self.assertNotIn("max", repl.handle_command("/effort"))
         self.assertEqual(repl.agent.reasoning_effort, "")

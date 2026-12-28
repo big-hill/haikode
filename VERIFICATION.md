@@ -1,6 +1,6 @@
 # haikode completion and verification matrix
 
-Last updated: 2026-12-28. This file records executable evidence, not
+Last updated: 2026-12-29. This file records executable evidence, not
 intended behavior. Every PASS below names the machine class it was
 demonstrated on; nothing is claimed from reading the source alone.
 
@@ -214,6 +214,20 @@ metadata, and observed target behavior override it when they differ.
 HAI_DISABLE_KEYSTORE=1 python3 scripts/ci_baseline.py
 ```
 
+On 2026-12-29 the parallel worker changes passed the Python 3.14 baseline
+on Linux with five platform skips. Physical Haiku x86_64 and x86_gcc2
+each ran 421 focused tests under Python 3.14 and 3.10. Only the hard-link
+test was skipped on each run. The tests include forced process exit
+between a worker write and batch completion, followed by session recovery
+and byte-for-byte undo.
+
+A live ChatGPT Ultra turn on each architecture used three overlapping
+`gpt-6.3-astra` sessions at `max`. Two writers updated a CRLF file and
+created a second file. A third worker read a control value. A test policy
+verified the two diff requests and worker labels. Session undo restored
+the original bytes and removed the new file. Other transports were tested
+with scripted responses. Visible desktop acceptance remains open.
+
 On 2026-12-28 the ChatGPT catalogue changes brought the suite to **2613
 tests**. Linux with Python 3.14 passed with five platform skips. Physical
 Haiku x86_64 passed all tests on both Python 3.14 and 3.10. On x86_gcc2
@@ -225,8 +239,8 @@ architectures. All 92 installed files and links matched each extracted
 package. The compiled ConfigBridge listed five fixed efforts for
 `gpt-6.3-astra`. On both machines a live ChatGPT response confirmed the
 requested model and `max` effort. Sending `ultra` directly returned HTTP
-400 despite its presence in the catalogue. The selector excludes that
-client mode. These checks did not exercise a visible desktop window.
+400 despite its presence in the catalogue. Revision 156 excluded that client mode
+from its selector. These checks did not exercise a visible desktop window.
 
 On 2026-12-28, physical Haiku R1~beta6 hrev59866+101 on x86_gcc2 ran
 **2607 tests** on each of Python 3.14.11 and 3.10.22. Both runs passed

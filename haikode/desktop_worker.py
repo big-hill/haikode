@@ -175,6 +175,9 @@ class DesktopAsker:
 
 def _tool_title(name: str, args: Dict[str, Any]) -> str:
     """A short human label for a tool call, mirroring the TUI's tool lines."""
+    if name == "parallel_tasks":
+        from .tool.parallel import batch_title
+        return batch_title(args)
     if isinstance(args, dict):
         for key in _TOOL_LABEL_KEYS:
             value = args.get(key)

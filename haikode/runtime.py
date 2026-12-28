@@ -308,6 +308,24 @@ def _credential_source(config: Any) -> Any:
     return getattr(config, "base", config)
 
 
+def parallel_limit(value):
+    """Parse an explicit command-line or session concurrency limit."""
+    if not str(value).isdecimal():
+        raise ValueError("expected a non-negative integer")
+    return int(value)
+
+
+def default_parallel_limit(config):
+    # Only a user setting can opt into extra requests, never a project file.
+    value = config.data.get("parallel_agents")
+    if value is None:
+        return None
+    try:
+        return parallel_limit(value)
+    except ValueError:
+        return 0
+
+
 def build_agent(config: Config, provider_name: str = "", cwd: str = ".",
                 permissions: Optional[Permissions] = None,
                 tool_names: Optional[List[str]] = None,
@@ -416,6 +434,7 @@ def build_agent(config: Config, provider_name: str = "", cwd: str = ".",
         instructions=instructions,
         warnings=warnings,
     )
+    agent.parallel_limit = default_parallel_limit(config)
     # Diagnostics after edit/write are switched on by this one assignment:
     # the tools already read ctx.lsp (tool/diagnostics.py) and did so for as
     # long as nothing ever set it. Lazy by design — no server process exists

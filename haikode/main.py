@@ -618,6 +618,8 @@ def build_repl(config: Config, args, cwd: str,
                    agent_name=startup_agent, model=startup_model,
                    print_logs=args.print_logs,
                    reasoning_effort=getattr(args, "effort", ""))
+    if getattr(args, "parallel", None) is not None:
+        repl.parallel_override = repl.agent.parallel_limit = args.parallel
     if args.print_logs:
         print("[startup] agent+providers ready in %.2fs"
               % (time.monotonic() - started), file=sys.stderr)
@@ -754,6 +756,9 @@ def build_parser() -> argparse.ArgumentParser:
     # "xhigh", and a profile may declare levels this build has never heard
     # of. A hardcoded list here rejected valid levels before the provider
     # was ever asked; the provider validates and names the real choices.
+    from .runtime import parallel_limit
+    parser.add_argument("--parallel", type=parallel_limit, metavar="N",
+                        help="concurrent subagents (0 disables parallel tasks)")
     parser.add_argument("--effort", default="", metavar="LEVEL",
                         help="reasoning effort for providers that expose it")
     parser.add_argument("-C", "--directory", default=".")

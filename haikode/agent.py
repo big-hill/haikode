@@ -25,6 +25,7 @@ Everything above is pure local work: prompt assembly never touches the network.
 import json
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -40,6 +41,7 @@ from .redact import redact
 from .schema import CompletionChunk, Msg, PermissionDenied, ToolAborted, ToolCall
 from .tool import REGISTRY, ToolContext, get_tools, tool_specs
 from .tool.base import Tool, prompts_for_itself
+from .tool.parallel import ParallelTasks, guidance as parallel_guidance
 from .usage import (ContextState, UsageTracker, measure_context,
                     tool_specs_tokens)
 
@@ -336,6 +338,8 @@ class Agent:
         # CPython eventually reuses an object id.
         self._compaction_cache_namespace = object()
         self.steps_used = 0
+        self.parallel_limit: Optional[int] = None
+        self._parallel_used = False
         self.cost = 0.0
         self.tokens = {"input": 0, "output": 0}
         # monotonic() of the last streamed event, for stream-health display.
@@ -525,6 +529,9 @@ class Agent:
                 str(name).lower() for name in defn.tools]:
             names = [name for name in names if name != "plan_exit"]
         self.tools = get_tools(names)
+        # Respect both project and agent tool filters. Only offer this
+        # capability for an eligible coordinator turn, never to workers.
+        self._parallel_tool = self.tools.pop(ParallelTasks.name, None)
         self._merge_mcp_tools()
         self.specs = tool_specs(self.tools)
 
@@ -894,6 +901,19 @@ class Agent:
         """Change reasoning effort for subsequent rounds in this live session."""
         return self.provider.set_reasoning_effort(effort, self.model)
 
+    @property
+    def parallel_workers(self) -> int:
+        if self.parallel_limit is not None:
+            return self.parallel_limit
+        return getattr(self.provider, "default_parallel_workers", 0)
+
+    def parallel_available(self) -> bool:
+        return (self.parallel_workers > 0
+                and not getattr(self.ctx, "subagent_depth", 0)
+                and "task" in self.tools and self._parallel_tool is not None
+                and callable(getattr(self.provider, "parallel_worker", None))
+                and self.ctx.permissions.decide("task", "task") != DENY)
+
     def _messages_for_llm(self, reminder: Optional[str] = None,
                           on_event: Optional[Callable] = None,
                           force_compaction: bool = False) -> List[Msg]:
@@ -1029,12 +1049,18 @@ class Agent:
         # What we think this prompt weighs; the response's usage says what it
         # actually weighed, and the ratio recalibrates the estimator.
         specs = [] if final_step else self.specs
+        if not final_step and not self._parallel_used and self.parallel_available():
+            # Keep the cached prompt and the stored transcript mode-neutral.
+            messages[0] = replace(messages[0], content=(
+                messages[0].content + "\n\n" + parallel_guidance(self)))
+            specs = specs + tool_specs({ParallelTasks.name: self._parallel_tool})
         # Provider input usage includes the tool definitions serialized beside
         # the messages. Omitting them made a tool-rich but short prompt look
         # undercounted by up to 2x, and token_scale then triggered compaction
         # far earlier than the model's actual window required.
         estimated_prompt = (sum(message_tokens(m) for m in messages)
-                            + (0 if final_step else self._tool_schema_tokens()))
+                            + (self._tool_schema_tokens() if specs is self.specs
+                               else tool_specs_tokens(specs)))
         stream = self.provider.stream(messages, specs,
                                       self.model, self.max_tokens)
         try:
@@ -1162,6 +1188,8 @@ class Agent:
 
     def _run_tool(self, call: ToolCall, on_event: Optional[Callable]) -> Msg:
         tool = self.tools.get(call.name)
+        if call.name == ParallelTasks.name and not self._parallel_used and self.parallel_available():
+            tool = self._parallel_tool
         if tool is None:
             return Msg(role="tool", tool_call_id=call.id,
                        content=self._unknown_tool_message(call.name))
@@ -1300,6 +1328,7 @@ class Agent:
             on_event: Optional[Callable] = None) -> str:
         """Run until the model stops calling tools. Returns the final text."""
         self.usage.start_run()
+        self._parallel_used = False
         # MCP servers connect in the background; a turn boundary is where
         # their tools join (or a stand-in is replaced by the real thing).
         self._refresh_mcp_tools()

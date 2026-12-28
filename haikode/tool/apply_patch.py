@@ -126,6 +126,7 @@ class ApplyPatchTool(Tool):
             ctx.check_abort()
             path = ctx.resolve(hunk.path)
             assert_inside(ctx, path, "apply_patch path")
+            ctx.check_write(path)
 
             # Two hunks fighting over one file is always a model mistake, and
             # the second would silently win. Refuse before anything is written.
@@ -187,6 +188,7 @@ class ApplyPatchTool(Tool):
         if hunk.move_path:
             move_path = ctx.resolve(hunk.move_path)
             assert_inside(ctx, move_path, "apply_patch move path")
+            ctx.check_write(move_path)
             if move_path != path and move_path.exists():
                 raise ValueError(
                     VERIFY_PREFIX
@@ -264,6 +266,8 @@ class ApplyPatchTool(Tool):
             "movePath": str(change.move_path) if change.move_path else None,
         } for change in changes]
         relatives = [ctx.relative(change.path) for change in changes]
+        relatives.extend(ctx.relative(change.move_path) for change in changes
+                         if change.move_path is not None)
 
         ctx.check_abort()
         # One prompt for the whole patch, with the combined diff attached.

@@ -215,10 +215,34 @@ effort menu uses the same catalogue. Offline, the last successful listing
 for that endpoint remains available. Models without level metadata use the
 built-in defaults.
 
-The ChatGPT catalogue can include Codex modes such as `ultra` (automatic
-task delegation) and `persistent` (long-running work). The Responses endpoint
-rejects these as fixed reasoning efforts. haikode excludes them from the
-selector and never translates them to `max`.
+Use `/parallel 4` in the terminal or start with `haikode --parallel 4` to
+let the current model run up to four agents at once. This works across
+providers with tool calling, including models without effort controls.
+Try asking “Implement the parser in parser.py and its tests in test_parser.py
+in parallel, then run the tests.” The model can submit one batch per turn.
+Extra tasks queue. Simple questions can be answered directly.
+
+Each agent uses the current model, provider and account with a fresh history.
+The coordinator assigns separate project files to each writer. Writers can
+use enabled `write`, `edit` and `apply_patch` tools on those files under the
+usual permissions. The coordinator runs shell commands and checks the
+combined changes. Plan mode and assignments without files stay read-only.
+Writers get up to 30 steps, researchers up to four.
+
+Esc interrupts active workers and cancels pending tasks. Completed writes
+stay on disk. Use `/undo` to revert the turn, including worker changes.
+Extra requests count toward usage and are subject to provider rate limits.
+
+`/parallel` shows the current limit. Use `/parallel off` or `--parallel 0`
+to disable batches, and `/parallel auto` to restore the default. To set
+a default for all front ends, including the desktop, add
+`"parallel_agents": 4` to your user `config.json`.
+
+With no override, parallel delegation is off except in ChatGPT Ultra.
+Choose `/effort ultra`, `--effort ultra` or the desktop effort menu when
+the ChatGPT catalogue offers both Ultra and Max. haikode coordinates Ultra
+locally, sends `max` to the Responses endpoint and defaults to two concurrent
+workers. The separate `persistent` mode remains unavailable.
 
 `/effort` works on the `anthropic` profile too. On current models it sends
 the API's own `output_config.effort` together with adaptive thinking
@@ -506,6 +530,7 @@ transcript.
 | Command | Does |
 |---|---|
 | `/agent` ◆ | list agents and subagents |
+| `/parallel [N\|off\|auto]` | show or set the number of concurrent agents |
 | `/agent <name>` | switch agent |
 | `/plan` | switch to the read-only `plan` agent |
 | `/build` | leave plan mode |
@@ -917,6 +942,7 @@ your back. `--yes` auto-approves everything that is not explicitly denied — a
 | `webfetch` | fetch a URL as text or markdown |
 | `todowrite` | maintain the task list for a multi-step job |
 | `task` | delegate to a subagent |
+| `parallel_tasks` | run independent assignments with separate file ownership when enabled |
 | `memory_write` / `memory_read` | save and recall durable notes |
 | `question` | ask the user a multiple-choice question |
 | `skill` | load a named instruction set on demand |
