@@ -5,9 +5,8 @@ body:
   - type: markdown
     attributes:
       value: |
-        Before filing: the test suite reports **13 failures in
-        `tests/test_wiring_audit.py` by design** — see the README. That is not
-        a bug. Any other failure is.
+        Please report any test failure, including wiring audit failures.
+        Include the test name, platform and Python version.
 
         Please do not paste API keys, OAuth tokens or the contents of
         `oauth.json`. haikode redacts secrets from its own output, but a

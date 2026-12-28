@@ -30,6 +30,14 @@ class DesktopRuntimeTests(unittest.TestCase):
                                    'haikode-runtime', 'haikode.configtool', *args],
                                   env=env, text=True, capture_output=True)
 
+    def test_prefer_314_and_fall_back_when_the_module_is_missing(self):
+        candidates = {'python3.14': 'echo preferred',
+                      'python3.10': 'echo legacy',
+                      'python3': 'echo unrelated'}
+        self.assertEqual(self.run_runtime(candidates).stdout.strip(), 'preferred')
+        candidates['python3.14'] = 'exit 1'
+        self.assertEqual(self.run_runtime(candidates).stdout.strip(), 'legacy')
+
     def test_versioned_only_interpreter(self):
         result = self.run_runtime({'python3.10':
             'if [ "$1" = -c ]; then exit 0; fi\nprintf "%s\\n" "$@"\n'})

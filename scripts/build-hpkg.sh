@@ -14,12 +14,12 @@
 #   bin/haikode-desktop              -> ../apps/...   desktop app on $PATH
 #   bin/hai-desktop                  -> ../apps/...   compatibility name
 #   bin/hai-keystore                                  BKeyStore helper
-#   lib/python3.10/vendor-packages/haikode/           the Python package tree
+#   lib/python3.X/vendor-packages/haikode/            the Python package tree
 #   data/deskbar/menu/Applications/haikode -> ...     Deskbar entry
 #   documentation/packages/haikode/README.md
 #   documentation/packages/haikode/LICENSE
 #
-# vendor-packages is already on the stock python3.10 sys.path, so the packaged
+# vendor-packages is already on the selected interpreter’s sys.path, so the packaged
 # launcher needs no PYTHONPATH at all.
 #
 # Usage:  scripts/build-hpkg.sh [output-directory]
@@ -61,27 +61,17 @@ esac
 if [ "$ARCH" = "x86_gcc2" ] && command -v setarch >/dev/null 2>&1; then
 	MAKE="setarch x86 make"
 fi
-PYTHON_LIB_DIR=lib/python3.10/vendor-packages
+. "$SCRIPT_DIR/hpkg-runtime.sh"
+select_package_python
+echo "Packaging for $PYTHON ($PYTHON_LIB_DIR)"
 APP_SIGNATURE=application/x-vnd.haikode
 PACKAGER=${HAIKODE_PACKAGER:-"haikode maintainers <haikode@localhost>"}
 VENDOR=${HAIKODE_VENDOR:-"haikode"}
-
-# Haiku nightlies ship `python3.10` with no unversioned `python3` command
-# (hrev59917 provides only `cmd:python3.10`), so resolve the interpreter
-# instead of requiring a name that may not exist. Plain name first.
-PYTHON=
-for candidate in python3 python3.13 python3.12 python3.11 python3.10; do
-	if command -v "$candidate" >/dev/null 2>&1; then
-		PYTHON=$candidate
-		break
-	fi
-done
 
 missing=
 for tool in package rc xres mimeset make findpaths; do
 	command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"
 done
-[ -n "$PYTHON" ] || missing="$missing python3"
 if [ -n "$missing" ]; then
 	echo "Missing required Haiku tools:$missing" >&2
 	echo "Install them with: pkgman install haiku_devel" >&2
@@ -167,29 +157,7 @@ chmod 755 "$STAGE/bin/hai-keystore"
 cp "$PROJECT_DIR/README.md" "$STAGE/documentation/packages/haikode/README.md"
 cp "$PROJECT_DIR/LICENSE" "$STAGE/documentation/packages/haikode/LICENSE"
 
-# The packaged launcher differs from scripts/haikode-launcher on purpose: a
-# packaged install imports haikode from vendor-packages, so setting PYTHONPATH
-# unconditionally would let a stale source checkout shadow the package.
-cat > "$STAGE/bin/haikode" <<'LAUNCHER'
-#!/bin/sh
-# Installed from the haikode package as /boot/system/bin/haikode.
-# haikode lives in lib/python3.10/vendor-packages and is importable already;
-# HAIKODE_HOME (or the older HAI_HOME) is honoured only so a developer can
-# deliberately shadow the packaged tree with a working copy.
-set -eu
-
-DEV_TREE="${HAIKODE_HOME:-${HAI_HOME:-}}"
-if [ -n "$DEV_TREE" ]; then
-	export PYTHONPATH="$DEV_TREE${PYTHONPATH:+:$PYTHONPATH}"
-fi
-for candidate in python3 python3.13 python3.12 python3.11 python3.10; do
-	if command -v "$candidate" >/dev/null 2>&1; then
-		exec "$candidate" -m haikode "$@"
-	fi
-done
-echo "haikode: no Python 3 interpreter found" >&2
-exit 127
-LAUNCHER
+write_package_launcher > "$STAGE/bin/haikode"
 chmod 755 "$STAGE/bin/haikode"
 
 # Compatibility and convenience names. hai-keystore keeps its own name because
@@ -259,9 +227,8 @@ provides {
 }
 requires {
 	haiku >= r1~beta5
-	# The command, not the package name: on the 32-bit hybrid the package is
-	# called python3.10_x86, but both spellings provide cmd:python3.10.
-	cmd:python3.10 >= 3.10
+	# Use the command since the hybrid's package name can have an _x86 suffix.
+	cmd:$PYTHON >= ${PYTHON#python}
 }
 INFO
 
