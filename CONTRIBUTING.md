@@ -7,7 +7,7 @@ agent-agnostic project contract and workflow.
 
 ## The one constraint that shapes everything
 
-**Python 3.10, standard library only.** No pip, no vendored packages, no
+**Python 3.14 preferred, 3.10 compatible, standard library only.** No pip, no vendored packages, no
 optional imports that quietly enable a feature. Haiku has no usable pip
 ecosystem, and a dependency is a thing that has to build there — which is the
 whole reason this project exists rather than a wrapper around something else.
@@ -42,8 +42,7 @@ Run the suite:
 
     python3 -m unittest discover -s tests -t . -p "test_*.py" -b
 
-Expected: **4 failures, all in `tests/test_wiring_audit.py`** — see the
-README for why. Anything else is yours.
+All tests must pass, including `tests/test_wiring_audit.py`. Platform skips vary.
 
 New behaviour needs a test that fails before your change and passes after.
 Say in the PR that you checked that, because it is the difference between a

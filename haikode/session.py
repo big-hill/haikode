@@ -43,7 +43,7 @@ import sqlite3
 import tempfile
 import threading
 import time
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
@@ -1430,6 +1430,14 @@ class Session:
         has one. It is stored as-is and never invented: a NULL means "not
         reported", which token_totals() then fills in with an estimate.
         """
+        if tokens is None and message.role == "assistant":
+            tokens = message.output_tokens
+        # A text-only turn has no file snapshots. Persist its boundary with
+        # the first message so restart and repeated undo keep the same scope.
+        # Later user messages in this turn can be steering or interruptions.
+        if self._checkpoint is not None and message.role == "user":
+            display = dict(message.display or {}, turn_start=self._checkpoint == self._seq)
+            message = replace(message, display=display)
         now = time.time()
 
         def write(conn: sqlite3.Connection, at: int) -> None:
@@ -1516,6 +1524,13 @@ class Session:
     def extend(self, messages: List[Msg]):
         for message in messages:
             self.append(message)
+
+    def recorded_tokens(self) -> Dict[int, int]:
+        """Provider counts keyed by stored sequence, excluding estimates."""
+        rows = self.store._query(
+            "SELECT seq, tokens FROM messages WHERE session_id = ? AND tokens IS NOT NULL",
+            (self.id,))
+        return {row["seq"]: row["tokens"] for row in rows}
 
     def set_tokens(self, seq: int, tokens: Optional[int]):
         """Attach (or clear) a provider token count for an already stored message."""
@@ -1610,24 +1625,32 @@ class Session:
         return self._checkpoint
 
     def last_checkpoint(self) -> Optional[int]:
-        """
-        The newest revert point: the open in-memory one or the newest one that
-        has snapshots, whichever is later.
-
-        Both halves are needed. The stored maximum survives a restart, but a run
-        that only talked (no file edits) leaves no snapshot row, and reverting to
-        the stored maximum would then throw away that run *plus* every earlier
-        one. The open checkpoint alone is not enough either — it is None in a
-        session that was just loaded from disk.
-        """
+        """Find the latest open, snapshotted or message-backed revert point."""
         rows = self.store._query(
             "SELECT MAX(seq) AS seq FROM snapshots WHERE session_id = ?", (self.id,))
         stored = int(rows[0]["seq"]) if rows and rows[0]["seq"] is not None else None
-        if stored is None:
-            return self._checkpoint
-        if self._checkpoint is None:
-            return stored
-        return max(stored, self._checkpoint)
+        point = max((p for p in (stored, self._checkpoint) if p is not None),
+                    default=None)
+        unmarked = 0
+        for seq, message in zip(reversed(self.seqs), reversed(self.messages)):
+            if point is not None and seq <= point:
+                break
+            if message.role != "user":
+                continue
+            boundary = (message.display or {}).get("turn_start")
+            if boundary is True:
+                # An older client may have appended another turn since this
+                # marker. Only an explicit False identifies in-turn input.
+                if unmarked:
+                    raise ValueError("Cannot identify the last turn boundary safely.")
+                return seq - 1
+            if boundary is not False:
+                unmarked += 1
+        # An older session may only have a file snapshot several turns back.
+        # A user message alone cannot distinguish a turn from steering.
+        if point != self._checkpoint and unmarked > 1:
+            raise ValueError("Cannot identify the last turn boundary safely.")
+        return point
 
     def record_snapshot(self, path: str, original: Optional[str]):
         """

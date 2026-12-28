@@ -25,7 +25,8 @@ The [README](../../README.md) is the user-facing product and installation guide.
 
 ## Scope and explicit boundaries
 
-- Python runtime code is Python 3.10 standard library only. Do not add pip,
+- Prefer Python 3.14 and keep the runtime compatible with the Python 3.10
+  standard library. Test both versions. Do not add pip,
   vendored Python dependencies, Node, Bun, or a mandatory service process.
 - The native desktop UI uses Haiku's BeAPI. It is not a web view, Electron app,
   Qt shell, or a second agent engine.

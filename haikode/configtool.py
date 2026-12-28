@@ -118,6 +118,10 @@ def test_provider(config: Config, name: str, key_override: str = ""):
 def list_models(config: Config, name: str):
     """Model ids offered by a provider. Returns (ids, error)."""
     entries, err = list_model_entries(config, name)
+    if not err and config.data["providers"][name].get("dialect") == "chatgpt":
+        # The desktop runs 'models' and 'efforts' in separate processes.
+        from .models import ModelCatalog
+        ModelCatalog(config).remember_models(name, entries)
     return [entry["id"] for entry in entries], err
 
 
@@ -256,9 +260,19 @@ def list_model_entries(config: Config, name: str):
     key_field = "slug" if dialect == "chatgpt" else "id"
     container = "models" if dialect == "chatgpt" else "data"
     items = body.get(container, []) if isinstance(body, dict) else []
-    entries = [{"id": str(m.get(key_field)), "context": entry_context(m)}
-               for m in items
-               if isinstance(m, dict) and m.get(key_field)]
+    entries = []
+    for item in items if isinstance(items, list) else []:
+        if not isinstance(item, dict) or not item.get(key_field):
+            continue
+        entry = {"id": str(item[key_field]), "context": entry_context(item)}
+        levels = item.get("supported_reasoning_levels")
+        if dialect == "chatgpt" and isinstance(levels, list):
+            efforts = [level["effort"] for level in levels
+                       if isinstance(level, dict) and isinstance(level.get("effort"), str)
+                       and level["effort"]]
+            if efforts or not levels:
+                entry["efforts"] = efforts
+        entries.append(entry)
     if entries and not any(e["context"] for e in entries) \
             and _is_ollama_endpoint(base):
         # Ollama's OpenAI-compatible listing carries no window at all, but its

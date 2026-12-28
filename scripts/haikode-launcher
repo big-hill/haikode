@@ -8,21 +8,14 @@ set -eu
 HAIKODE_HOME="${HAIKODE_HOME:-${HAI_HOME:-/boot/home/haikode}}"
 export PYTHONPATH="$HAIKODE_HOME${PYTHONPATH:+:$PYTHONPATH}"
 
-# Haiku nightlies ship `python3.10` with no unversioned `python3` command, so
-# resolve rather than assume. Plain name first: a system that has it behaves
-# exactly as before.
-find_python() {
-	for candidate in python3 python3.13 python3.12 python3.11 python3.10; do
-		if command -v "$candidate" >/dev/null 2>&1; then
-			echo "$candidate"
-			return 0
-		fi
-	done
-	return 1
-}
-
+# An explicit checkout may predate the shared interpreter selector.
+if [ -f "$HAIKODE_HOME/scripts/find-python.sh" ]; then
+	. "$HAIKODE_HOME/scripts/find-python.sh"
+else
+	. /boot/home/haikode/scripts/find-python.sh
+fi
 PYTHON=$(find_python) || {
-	echo "haikode: no Python 3 interpreter found (looked for python3, python3.13, python3.12, python3.11, python3.10)" >&2
+	echo "haikode: Python 3.10 or newer is required" >&2
 	exit 127
 }
 exec "$PYTHON" -m haikode "$@"

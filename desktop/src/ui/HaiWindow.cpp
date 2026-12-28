@@ -216,6 +216,7 @@ HaiWindow::HaiWindow(BRect frame, BMessenger controller)
 		B_QUIT_ON_WINDOW_CLOSE | B_AUTO_UPDATE_SIZE_LIMITS),
 	fController(controller),
 	fMainSplit(NULL),
+	fEffortRequest(0),
 	fRunning(false),
 	fStreamed(false),
 	fReasoningOpen(false),
@@ -620,6 +621,9 @@ HaiWindow::MessageReceived(BMessage* message)
 				if (!id.IsEmpty())
 					_AddModelChoice(provider, id);
 			}
+			// The first effort query may have read the previous catalogue.
+			if (fAgentProvider == provider && !fAgentModel.IsEmpty())
+				_RequestEfforts();
 			break;
 		}
 
@@ -641,13 +645,7 @@ HaiWindow::MessageReceived(BMessage* message)
 			}
 			// Effort capabilities belong to this exact model, not to the
 			// provider's globally configured default model.
-			BString args("efforts ");
-			args << ConfigBridge::ShellQuote(fAgentProvider) << " "
-				<< ConfigBridge::ShellQuote(fAgentModel);
-			BString routeContext(fAgentProvider);
-			routeContext << "\t" << fAgentModel;
-			spawn_history_task(BMessenger(this), args, MSG_EFFORTS_LISTED,
-				routeContext);
+			_RequestEfforts();
 			for (int32 i = 0; i < fModelPopup->CountItems(); i++) {
 				BMenuItem* item = fModelPopup->ItemAt(i);
 				BMessage* pick = item->Message();
@@ -662,13 +660,11 @@ HaiWindow::MessageReceived(BMessage* message)
 
 		case MSG_EFFORTS_LISTED:
 		{
-			const char* context = message->GetString("context", NULL);
-			if (context != NULL && context[0] != '\0') {
-				BString current(fAgentProvider);
-				current << "\t" << fAgentModel;
-				if (current != context)
-					break;
-			}
+			BString current(fAgentProvider);
+			current << "\t" << fAgentModel << "\t" << fEffortRequest;
+			if (current != message->GetString("context", "")
+				|| message->GetInt32("exit", -1) != 0)
+				break;
 			while (fEffortPopup->CountItems() > 0)
 				delete fEffortPopup->RemoveItem((int32)0);
 			BStringList efforts;
@@ -730,13 +726,7 @@ HaiWindow::MessageReceived(BMessage* message)
 			current.Trim();
 			if (message->GetInt32("exit", -1) == 0)
 				fCurrentEffort = current;
-			BString args("efforts ");
-			args << ConfigBridge::ShellQuote(fAgentProvider) << " "
-				<< ConfigBridge::ShellQuote(fAgentModel);
-			BString routeContext(fAgentProvider);
-			routeContext << "\t" << fAgentModel;
-			spawn_history_task(BMessenger(this), args, MSG_EFFORTS_LISTED,
-				routeContext);
+			_RequestEfforts();
 			_SendRouting();
 			break;
 		}
@@ -824,13 +814,7 @@ HaiWindow::MessageReceived(BMessage* message)
 					&& fAgentModel == pick->GetString("model", "");
 				item->SetMarked(current);
 			}
-			BString effortArgs("efforts ");
-			effortArgs << ConfigBridge::ShellQuote(fAgentProvider) << " "
-				<< ConfigBridge::ShellQuote(fAgentModel);
-			BString routeContext(fAgentProvider);
-			routeContext << "\t" << fAgentModel;
-			spawn_history_task(BMessenger(this), effortArgs,
-				MSG_EFFORTS_LISTED, routeContext);
+			_RequestEfforts();
 			_SendRouting();
 			break;
 		}
@@ -1691,6 +1675,19 @@ void
 HaiWindow::_SetRunning(bool running)
 {
 	fRunning = running;
+}
+
+
+void
+HaiWindow::_RequestEfforts()
+{
+	BString args("efforts ");
+	args << ConfigBridge::ShellQuote(fAgentProvider) << " "
+		<< ConfigBridge::ShellQuote(fAgentModel);
+	// A slow lookup for the same route must not undo a newer refresh.
+	BString context(fAgentProvider);
+	context << "\t" << fAgentModel << "\t" << ++fEffortRequest;
+	spawn_history_task(BMessenger(this), args, MSG_EFFORTS_LISTED, context);
 }
 
 

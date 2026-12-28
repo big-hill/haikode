@@ -464,6 +464,11 @@ class Provider(ABC):
     ) -> Iterator[CompletionChunk]:
         ...
 
+    def parallel_worker(self, model: str):
+        """Copy request settings. Stateful transports override for a fresh session."""
+        from copy import copy
+        return copy(self)
+
     def count_hint(self, text: str) -> int:
         # Very rough token estimate
         return max(1, len(text) // 4)

@@ -323,6 +323,10 @@ class Permissions:
                 rows.append((key, glob, decision, True))
         return rows
 
+    def clear_session_grants(self) -> None:
+        """Forget previous answers when starting a new conversation."""
+        self._session_grants.clear()
+
     def session_grants(self) -> Dict[str, List[str]]:
         """
         A copy of the "always" answers given this run, by permission key.

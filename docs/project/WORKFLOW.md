@@ -56,9 +56,8 @@ same high-coupling seam. Only the landing/main-maintainer step writes
 
 ## Local QA
 
-The canonical suite intentionally has four failing executable backlog checks,
-all in `tests/test_wiring_audit.py`. Use the baseline runner so a fifth failure
-cannot hide in expected red output:
+The baseline requires a nonempty suite with no failures or errors.
+The wiring audit runs under the same rules as every other test.
 
 ```sh
 HAI_DISABLE_KEYSTORE=1 python3 scripts/ci_baseline.py
@@ -188,8 +187,14 @@ The workstation Git tree is code authority; a Haiku checkout is a build/deploy
 target unless a remote change is explicitly brought back into Git.
 
 `scripts/build-hpkg.sh` must run on Haiku and derives a monotonic package
-revision from Git. Build release architectures from the same commit. For a
-release, verify at least:
+revision from Git. Build release architectures from the same commit.
+Pin `HAIKODE_PACKAGE_PYTHON=3.14` for the preferred build or `3.10` for a
+compatibility build. Verify the target on each architecture. Both targets
+produce the same asset name for a given architecture and revision, so use
+separate output directories during QA and publish one target per architecture.
+Check that the versioned command in the HPKG requirements matches the
+launcher and the vendor directory. Run the baseline on both versions.
+For a release, verify at least:
 
 - baseline QA and relevant performance/fixture checks;
 - native builds and package metadata on each supported architecture;

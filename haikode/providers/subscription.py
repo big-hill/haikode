@@ -27,13 +27,16 @@ class ChatGPTSubscriptionProvider(Provider):
     name = "chatgpt"
     GPT56_EFFORTS = ("none", "low", "medium", "high", "xhigh", "max")
     LEGACY_EFFORTS = ("low", "medium", "high")
+    # /models also describes Codex client modes. Only the fixed levels
+    # below can be passed as reasoning.effort to /responses.
+    WIRE_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 
     def __init__(self, store: OAuthStore, base_url: str = CHATGPT_API_BASE,
                  retry: Optional[RetryPolicy] = None,
                  timeout: int = DEFAULT_TIMEOUT,
                  connect_timeout: Optional[float] = None,
                  stall_timeout: Optional[float] = None,
-                 abort=None, reasoning_effort: str = "medium"):
+                 abort=None, reasoning_effort: str = "medium", effort_lookup=None):
         self.store = store
         self.base_url = base_url.rstrip("/")
         self.session_id = str(uuid.uuid4())
@@ -45,6 +48,7 @@ class ChatGPTSubscriptionProvider(Provider):
         self.stall_timeout = stall_timeout
         self.abort = abort
         self.reasoning_effort = reasoning_effort
+        self._effort_lookup = effort_lookup
 
     def context_limit(self, model: str, configured: int) -> tuple:
         """ChatGPT's Codex backend has lower effective limits than public API."""
@@ -72,6 +76,14 @@ class ChatGPTSubscriptionProvider(Provider):
         return window, "context window"
 
     def reasoning_efforts(self, model: str) -> tuple:
+        if self._effort_lookup is not None:
+            levels = self._effort_lookup(model)
+            if levels is not None:
+                fixed = tuple(dict.fromkeys(level for level in levels
+                                            if level in self.WIRE_EFFORTS))
+                if "ultra" in levels and "max" in fixed:
+                    return fixed + ("ultra",)
+                return fixed
         if "gpt-5.6" in (model or "").lower():
             return self.GPT56_EFFORTS
         return self.LEGACY_EFFORTS
@@ -79,11 +91,33 @@ class ChatGPTSubscriptionProvider(Provider):
     def set_reasoning_effort(self, effort: str, model: str) -> str:
         value = (effort or "").strip().lower()
         allowed = self.reasoning_efforts(model)
+        if self.reasoning_effort not in allowed:
+            # A configured default or previous model may have disappeared.
+            self.reasoning_effort = ""
+        if value == "persistent":
+            raise ValueError("persistent requires long-running execution in Codex. "
+                             "Available ChatGPT effort levels: "
+                             + (", ".join(allowed) or "none"))
         if value not in allowed:
             raise ValueError("reasoning effort must be one of "
                              + ", ".join(allowed))
         self.reasoning_effort = value
         return value
+
+    @property
+    def default_parallel_workers(self):
+        return 2 if self.reasoning_effort == "ultra" else 0
+
+    def parallel_worker(self, model: str):
+        """A separate Responses session on the same account and endpoint."""
+        return ChatGPTSubscriptionProvider(
+            self.store, self.base_url, retry=self.retry, timeout=self.timeout,
+            connect_timeout=self.connect_timeout, stall_timeout=self.stall_timeout,
+            abort=self.abort, effort_lookup=self._effort_lookup,
+            reasoning_effort=self._wire_effort())
+
+    def _wire_effort(self):
+        return "max" if self.reasoning_effort == "ultra" else self.reasoning_effort
 
     def invalidate_auth(self) -> None:
         """Force the next request to re-read the credential file.
@@ -241,11 +275,15 @@ class ChatGPTSubscriptionProvider(Provider):
             # independent reads/searches into separate provider rounds even
             # though every system prompt asks the model to batch them.
             "parallel_tool_calls": True,
-            "reasoning": {"effort": self.reasoning_effort, "summary": "auto"},
+            "reasoning": {"summary": "auto"},
             "store": False,
             "stream": True,
             "include": ["reasoning.encrypted_content"],
         }
+        if self.reasoning_effort:
+            # Ultra is implemented by the agent loop. Both the coordinator
+            # and its workers make ordinary, independently metered max calls.
+            payload["reasoning"]["effort"] = self._wire_effort()
         # Responses API numbers its output items; tool calls are keyed by that
         # index so fragments reassemble in the agent's accumulator.
         calls: dict = {}

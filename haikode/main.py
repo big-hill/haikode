@@ -295,6 +295,9 @@ def session_command(argv) -> int:
     imports.add_argument("--title", default="")
     imports.add_argument("-C", "--directory", default="")
 
+    restore = sub.add_parser("unarchive", help="restore an archived session to the list")
+    restore.add_argument("id")
+
     delete = sub.add_parser("delete", help="delete a session and its snapshots")
     delete.add_argument("id")
 
@@ -378,6 +381,11 @@ def _run_session_command(store, args) -> int:
 
     if args.command == "export":
         return _export_session(session, args.format, args.output)
+
+    if args.command == "unarchive":
+        session.unarchive()
+        print("Unarchived %s" % session.id)
+        return EXIT_OK
 
     if args.command == "delete":
         store.delete(session.id)
@@ -610,6 +618,8 @@ def build_repl(config: Config, args, cwd: str,
                    agent_name=startup_agent, model=startup_model,
                    print_logs=args.print_logs,
                    reasoning_effort=getattr(args, "effort", ""))
+    if getattr(args, "parallel", None) is not None:
+        repl.parallel_override = repl.agent.parallel_limit = args.parallel
     if args.print_logs:
         print("[startup] agent+providers ready in %.2fs"
               % (time.monotonic() - started), file=sys.stderr)
@@ -746,6 +756,9 @@ def build_parser() -> argparse.ArgumentParser:
     # "xhigh", and a profile may declare levels this build has never heard
     # of. A hardcoded list here rejected valid levels before the provider
     # was ever asked; the provider validates and names the real choices.
+    from .runtime import parallel_limit
+    parser.add_argument("--parallel", type=parallel_limit, metavar="N",
+                        help="concurrent subagents (0 disables parallel tasks)")
     parser.add_argument("--effort", default="", metavar="LEVEL",
                         help="reasoning effort for providers that expose it")
     parser.add_argument("-C", "--directory", default=".")
@@ -794,7 +807,7 @@ Sub-commands:
   haikode doctor [DIR]               check this machine's setup
   haikode login <provider>           store an API key / sign in
   haikode provider [list|add|remove|default]
-  haikode session [list|show|export|import|delete|rename|fork]
+  haikode session [list|show|export|import|unarchive|delete|rename|fork]
   haikode models [PROVIDER]          what the configured providers offer
   haikode agent [NAME]               what agents this directory has
   haikode export [ID]  /  haikode import FILE

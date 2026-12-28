@@ -40,7 +40,7 @@ TURN = "turn"      # expands into a prompt: goes through run_turn()
 # seconds per provider.
 ASYNC_COMMANDS = frozenset({
     "model", "models", "provider", "providers", "keys", "logout", "status",
-    "update", "resume", "fork",
+    "update", "resume", "fork", "compact",
 })
 # /login prompts for a secret. In a curses front end stdin belongs to the
 # screen, so the prompt would be invisible and the app would look hung.
@@ -334,6 +334,20 @@ class TurnController:
         except Exception:
             pass
 
+        ctx = getattr(agent, "ctx", None)
+        if hasattr(ctx, "save_worker_snapshot"):
+            def save_worker_snapshot(path, before):
+                # The coordinator is blocked on the batch. No messages are
+                # appended to the session until _persist, so the sequence is
+                # the same for all workers and the final turn checkpoint.
+                with self._lock:
+                    session = self.open_session()
+                    if session is None:
+                        raise RuntimeError("Cannot save undo data for this worker")
+                    session.checkpoint()
+                    session.record_snapshot(path, ctx.modified_files.get(path, before))
+
+            ctx.save_worker_snapshot = save_worker_snapshot
         try:
             result.text = agent.run(message, on_text=on_text, on_event=on_event)
         except KeyboardInterrupt:
@@ -360,6 +374,8 @@ class TurnController:
             except Exception:
                 pass
         finally:
+            if hasattr(ctx, "save_worker_snapshot"):
+                ctx.save_worker_snapshot = None
             self._persist(agent, original, result)
         if result.text and not result.error:
             self._prepare_farewell(agent)
@@ -491,11 +507,8 @@ class TurnController:
         """Write the turn to the session, opening one only if there is anything
         to write.
 
-        The checkpoint is taken here rather than before the run: `_seq` only
-        moves when a message is appended, and nothing appends during a run, so
-        this is the same revert point — and it means a turn that produced
-        nothing (a front end handing us a stub agent, a run that died before
-        the first message) leaves no empty session behind.
+        Only appending messages moves `_seq`. Any parallel worker that saved
+        a file snapshot during this run used this same revert point.
         """
         # Agent.messages is a stable list once run() returns. Copying the whole
         # lossless transcript here made persistence O(total history) before it

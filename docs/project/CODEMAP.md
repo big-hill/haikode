@@ -19,8 +19,8 @@ than trusting historical line numbers.
 | TUI and REPL | [`haikode/tui.py`](../../haikode/tui.py) owns curses rendering and interaction. [`haikode/repl.py`](../../haikode/repl.py) owns plain and JSON front ends. Both use the same `TurnController` and `Agent`. |
 | Native desktop boundary | [`desktop/src/app/HaiApplication.cpp`](../../desktop/src/app/HaiApplication.cpp) owns BeAPI launch/window creation; [`desktop/src/ui/HaiWindow.cpp`](../../desktop/src/ui/HaiWindow.cpp) owns the main UI; [`desktop/src/domain/AppController.cpp`](../../desktop/src/domain/AppController.cpp) owns worker process lifecycle and NDJSON framing; [`haikode/desktop_worker.py`](../../haikode/desktop_worker.py) adapts that protocol to the shared Python engine. Settings cross the boundary through [`desktop/src/domain/ConfigBridge.cpp`](../../desktop/src/domain/ConfigBridge.cpp) and [`haikode/configtool.py`](../../haikode/configtool.py). |
 | MCP and LSP | [`haikode/mcp.py`](../../haikode/mcp.py) and [`haikode/lsp.py`](../../haikode/lsp.py) own optional external process protocols. They must degrade without making either dependency mandatory. |
-| Packaging and deployment | [`scripts/build-hpkg.sh`](../../scripts/build-hpkg.sh) is the HPKG builder; [`scripts/install-on-haiku.sh`](../../scripts/install-on-haiku.sh) is explicitly a developer/non-packaged install; [`scripts/deploy-to-haiku.sh`](../../scripts/deploy-to-haiku.sh) updates a guarded Haiku checkout. |
-| QA authorities | [`scripts/ci_baseline.py`](../../scripts/ci_baseline.py) enforces the known wiring baseline. [`tests/`](../../tests/) owns executable regression contracts, [`tests/render_tui.py`](../../tests/render_tui.py) owns terminal rendering checks, and [`benchmarks/`](../../benchmarks/) owns deterministic fixtures and performance probes. |
+| Packaging and deployment | [`scripts/build-hpkg.sh`](../../scripts/build-hpkg.sh) builds the HPKG with [`hpkg-runtime.sh`](../../scripts/hpkg-runtime.sh) selecting the target interpreter and generating its launcher. [`find-python.sh`](../../scripts/find-python.sh) selects Python for source tools. [`scripts/install-on-haiku.sh`](../../scripts/install-on-haiku.sh) is explicitly a developer/non-packaged install; [`scripts/deploy-to-haiku.sh`](../../scripts/deploy-to-haiku.sh) updates a guarded Haiku checkout. |
+| QA authorities | [`scripts/ci_baseline.py`](../../scripts/ci_baseline.py) runs the full suite including the wiring audit. [`tests/`](../../tests/) owns executable regression contracts, [`tests/render_tui.py`](../../tests/render_tui.py) owns terminal rendering checks, and [`benchmarks/`](../../benchmarks/) owns deterministic fixtures and performance probes. |
 
 ## High-coupling seams
 
@@ -44,8 +44,8 @@ records the route used by each turn, and REPL session adoption restores it for
 CLI/TUI resume without changing global defaults.
 
 Native config/history and conversation processes share
-`desktop/src/domain/PythonRuntime.h`. It probes Python 3.10+ and module
-availability, discovers versioned interpreters on PATH, and requires explicit
+`desktop/src/domain/PythonRuntime.h`. It tries Python 3.14 first, then 3.10,
+then other interpreters on PATH. It verifies module availability and requires explicit
 `HAI_PYTHONPATH` for developer trees. Do not add independent launch commands.
 
 Database schema changes are additive migrations in `session.py` and require

@@ -430,6 +430,7 @@ class WriteTool(Tool):
 
     def execute(self, args: Dict[str, Any], ctx: ToolContext) -> ToolResult:
         path = ctx.resolve(args["filePath"])
+        ctx.check_write(path)
         content = args.get("content", "")
         rel = ctx.relative(path)
 
@@ -498,6 +499,7 @@ class EditTool(Tool):
 
     def execute(self, args: Dict[str, Any], ctx: ToolContext) -> ToolResult:
         path = ctx.resolve(args["filePath"])
+        ctx.check_write(path)
         old_string = args["oldString"]
         new_string = args["newString"]
         replace_all = bool(args.get("replaceAll"))

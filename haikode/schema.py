@@ -38,6 +38,8 @@ class Msg:
     # allows an image to live differs per dialect, so placement is the
     # adapter's job, never recorded here.
     images: List[Dict[str, str]] = field(default_factory=list)
+    # Local accounting for a fresh reply. Never replayed as provider content.
+    output_tokens: Optional[int] = field(default=None, compare=False, repr=False)
 
 
 @dataclass

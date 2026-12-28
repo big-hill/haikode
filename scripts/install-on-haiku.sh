@@ -13,7 +13,7 @@
 #     pkgman uninstall haikode                    # clean removal
 #
 # The package installs into /boot/system, puts the Python tree in
-# lib/python3.10/vendor-packages so no PYTHONPATH is needed, and registers a
+# the selected interpreter’s vendor-packages so no PYTHONPATH is needed, and registers a
 # Deskbar entry. Use this script instead when you are editing the source and
 # want the tree you edit to be the tree that runs.
 set -eu
@@ -50,18 +50,11 @@ BIN_DIR=/boot/home/config/non-packaged/bin
 APP_DIR=/boot/home/config/non-packaged/apps/haikode
 mkdir -p "$BIN_DIR" "$APP_DIR"
 
-# Haiku nightlies ship `python3.10` with no unversioned `python3` command.
-PYTHON=
-for candidate in python3 python3.13 python3.12 python3.11 python3.10; do
-	if command -v "$candidate" >/dev/null 2>&1; then
-		PYTHON=$candidate
-		break
-	fi
-done
-if [ -z "$PYTHON" ]; then
-	echo "Python 3 is required. Install it with: pkgman install python3.10" >&2
+. "$SCRIPT_DIR/find-python.sh"
+PYTHON=$(find_python) || {
+	echo "Python 3.10+ is required. Install it with: pkgman install python3.14" >&2
 	exit 1
-fi
+}
 
 # The helper binary keeps the name "hai-keystore" on purpose. Haiku ties a
 # keyring grant to the app signature AND the binary path, so renaming it would

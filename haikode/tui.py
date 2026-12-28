@@ -121,6 +121,8 @@ BINDING_ACTIONS: Dict[str, str] = {
 # invariant claim that an empty binding has a key.
 OPTIONAL_BINDING_ACTIONS: Dict[str, str] = {
     "mcp_list": "_open_mcp",
+    "model_cycle_favorite": "_cycle_favourite_next",
+    "model_cycle_favorite_reverse": "_cycle_favourite_previous",
     "tool_details": "_toggle_expand",
     "display_thinking": "_toggle_reasoning",
     "prompt_submit": "_on_enter",
@@ -157,8 +159,6 @@ UNAVAILABLE_BINDINGS: Tuple[str, ...] = (
     "session_quick_switch_7",
     "session_quick_switch_8",
     "session_quick_switch_9",
-    "model_cycle_favorite",
-    "model_cycle_favorite_reverse",
     "provider_connect",
     "variant_list",
     "messages_next",
@@ -230,6 +230,16 @@ SLASH_SHADOWED = frozenset({
     "help", "new", "clear", "exit", "quit", "sessions", "resume", "model",
     "models", "provider", "reasoning", "cost",
 })
+
+# Screen aliases are handled before /commands reaches the REPL registry.
+SCREEN_ALIASES = frozenset({
+    "q", "agents", "providers", "commands", "palette", "keybinds", "expand",
+    "redraw", "status", "farewell",
+})
+
+
+PALETTE_FORMS = {"logout": ("Remove saved credentials", "Provider"),
+                 "rename": ("Rename session", "Title")}
 
 
 # --------------------------------------------------------------------------
@@ -1347,7 +1357,7 @@ class Dialog:
                  items: Sequence[PaletteItem] = (), mode: str = "list",
                  actions: Sequence[DialogAction] = (), placeholder: str = "Search",
                  empty: str = "", filtered: bool = True, current: str = "",
-                 payload: Any = None):
+                 payload: Any = None, select: Optional[SelectList] = None):
         self.name = name
         self.title = title
         self.mode = mode
@@ -1360,7 +1370,7 @@ class Dialog:
         self.offset = 0
         self.payload = payload
         self._text = ""
-        self.select = SelectList(items, page_size=10)
+        self.select = select if select is not None else SelectList(items)
 
     # -- state ------------------------------------------------------------
 
@@ -1534,12 +1544,13 @@ class FormDialog:
         if key == "escape":
             return DIALOG_CANCEL
         if key == "return":
-            return DIALOG_SUBMIT
-        if key in ("down", "tab") and not ctrl:
-            self.move(1)
-            return DIALOG_CONSUMED
+            # Esc and Enter can reach curses as a single Alt+Enter.
+            return DIALOG_CANCEL if alt else DIALOG_SUBMIT
         if key == "up" or (key == "tab" and getattr(event, "shift", False)):
             self.move(-1)
+            return DIALOG_CONSUMED
+        if key in ("down", "tab") and not ctrl:
+            self.move(1)
             return DIALOG_CONSUMED
         if field is None:
             return DIALOG_IGNORED
@@ -1587,20 +1598,23 @@ class DeviceDialog:
     """
 
     __slots__ = ("name", "title", "provider", "url", "code", "message",
-                 "state", "payload")
+                 "state", "payload", "cancelled")
 
     def __init__(self, provider: str, payload: Any = None):
+        self.cancelled = threading.Event()
         self.name = "device"
         self.title = "Sign in to %s" % provider
         self.provider = provider
         self.url = ""
         self.code = ""
         self.message = "requesting a device code"
-        self.state = "starting"     # starting | waiting | done | failed
+        self.state = "starting"     # starting | waiting | saving | done | failed
         self.payload = payload or {}
 
     def handle(self, event: Any, keymap: Any) -> str:
         key = getattr(event, "key", "")
+        if self.state == "saving":
+            return DIALOG_CONSUMED
         if key == "escape":
             return DIALOG_CANCEL
         if key == "return" and self.state in ("done", "failed"):
@@ -1791,7 +1805,17 @@ def dialog_footer_runs(dialog: Dialog, width: int, glyphs: Glyphs,
     right = dialog.message
     style = "warn" if right else "hint"
     if not right and dialog.select.count:
-        right = "%d/%d" % (dialog.select.cursor + 1, dialog.select.count)
+        select = dialog.select
+        right = "%d/%d" % (select.cursor + 1, select.count)
+        # A match outside the title has no highlighted letters. Explain why
+        # the selected row survived the filter, even on a narrow terminal.
+        extra = ""
+        if dialog.filtered and dialog.text.strip() and not select.selected_positions:
+            extra = "matched details"
+        elif select.page_count > 1:
+            extra = "page %d/%d" % (select.page_index + 1, select.page_count)
+        if extra and used + len(extra) + len(right) + 3 <= width:
+            right = extra + "  " + right
     if right and used + len(right) + 1 <= width:
         runs.append((" " * (width - used - len(right)), "hint"))
         runs.append((right, style))
@@ -1827,6 +1851,8 @@ def dialog_view(dialog: Dialog, width: int, height: int, glyphs: Glyphs,
         cursor = (len(rows) - 1, min(width - 1, 2 + len(text)))
         rows.append([])
 
+    # Reserve one footer row before computing the page count.
+    dialog.select.page_size = max(1, height - len(rows) - 1)
     footer = dialog_footer_runs(dialog, width, glyphs, keymap)
     list_height = height - len(rows) - (1 if footer else 0)
     if list_height < 1:
@@ -1926,7 +1952,7 @@ def device_view(dialog: DeviceDialog, width: int, height: int,
     rows: List[Row] = []
     title = _fit(sanitize(dialog.title, glyphs.unicode_ok, False), width - 6)
     head: Row = [(title, "modal_title")]
-    if width - len(title) - 3 > 0:
+    if dialog.state != "saving" and width - len(title) - 3 > 0:
         head.append((" " * (width - len(title) - 3), "hint"))
         head.append(("esc", "hint"))
     rows.append(head)
@@ -2490,7 +2516,6 @@ class TUI:
                 "terminal is %dx%d; haikode's TUI needs at least %dx%d"
                 % (cols, rows, MIN_COLS, MIN_ROWS))
 
-        self._init_styles()
         try:
             curses.raw()          # deliver ^C/^S/^Q as keys instead of signals
         except curses.error:
@@ -2528,6 +2553,7 @@ class TUI:
         self.opts.glyphs = self.glyphs
 
         self._startup_agent()
+        self._init_styles()
         self._wire_permissions()
         self._announce_warnings()
         self._announce_persistence()
@@ -2611,9 +2637,10 @@ class TUI:
             pass
 
     def _init_styles(self):
-        has_colors = False
+        data = getattr(self._effective_config(), "data", {}) or {}
+        theme = data.get("theme")
         try:
-            has_colors = curses.has_colors()
+            has_colors = theme != "mono" and curses.has_colors()
         except curses.error:
             has_colors = False
 
@@ -2634,6 +2661,9 @@ class TUI:
         self._styles = {}
         pair = 0
         for name, (colour, extra) in _STYLE_SPECS.items():
+            # Use darker accents against a light terminal background.
+            if theme == "light" and background == -1:
+                colour = {6: curses.COLOR_BLUE, 3: curses.COLOR_MAGENTA}.get(colour, colour)
             attr = attributes.get(extra, curses.A_NORMAL)
             if has_colors and colour >= 0 and pair < min(60, curses.COLOR_PAIRS - 1):
                 pair += 1
@@ -2779,7 +2809,8 @@ class TUI:
         self._reported_persistence = notice
 
     def _undo_available(self) -> bool:
-        return bool(self.turn.undo_available)
+        return (not self.running and self.turn.undo_available
+                and bool(self.turn.session.messages))
 
     def ask_permission(self, request) -> str:
         """Called on the WORKER thread. Blocks until the main thread answers."""
@@ -3057,7 +3088,10 @@ class TUI:
                 # tab nameless forever. _set_tab_title no-ops on unchanged,
                 # so per tick this is one string compare.
                 self._refresh_tab_title()
-                if self._pending:
+                if self._pending and self.dialog is not None:
+                    # Keep search text and form input out of permission prompts.
+                    self.status_hint = "permission pending — close the dialog to answer"
+                elif self._pending:
                     # Pop first, then answer in a finally: a crash inside the
                     # modal must still unblock the worker waiting on us.
                     pending = self._pending.pop(0)
@@ -3143,9 +3177,14 @@ class TUI:
                 if decoded is None:
                     return
                 key = decoded
-            if follow is not None:
-                if follow not in ("[", "O"):
-                    key, alt = follow, True
+            elif follow == 27 and self.dialog is not None:
+                # Two quick Esc presses back out of two stacked dialogs.
+                # Replay the second through the parent dialog's keymap. With
+                # no parent it is dropped, so it cannot clear the draft.
+                if self._dialog_stack:
+                    self._key_backlog.insert(0, follow)
+            elif follow is not None:
+                key, alt = follow, True
 
         if self.dialog is None:
             wheel = self._haiku_wheel_delta(key)
@@ -3800,6 +3839,9 @@ class TUI:
         if self._blocked_by_noncancellable():
             return
         name = line.split()[0].lower()
+        if (name in ("/undo", "/archive", "/plan", "/build")
+                or (name == "/agent" and len(line.split()) > 1)) and self._switch_blocked():
+            return
         if name == "/reload" and self.running:
             self.transcript.add(Entry(
                 "info",
@@ -3869,9 +3911,10 @@ class TUI:
         # runs: curses owns the terminal and this is its only thread, so a
         # command that talks to the network, shells out to the keystore or
         # wants the user to type a secret must not be called from here.
-        mode = command_mode(line, custom=self._is_custom_command(line))
+        custom = self._custom_command(line)
+        mode = command_mode(line, custom=custom is not None)
         if mode == TURN:
-            self._run_command_turn(line)
+            self._run_command_turn(line, custom)
             return
         if mode == MODAL:
             self._run_command_modal(line)
@@ -3882,17 +3925,18 @@ class TUI:
         self._finish_command(line, self._call_command(line))
 
     def _call_command(self, line: str):
-        """Hand `line` to the command layer. Returns the text, or an error one."""
+        """Let the worker or input handler report exceptions. A failure
+        returned as text would run the success callback and reset the agent.
+        """
         if self.on_command is None:
             return None
-        try:
-            return self.on_command(line)
-        except Exception as exc:
-            return "%s: %s" % (type(exc).__name__, exc)
+        return self.on_command(line)
 
     def _finish_command(self, line: str, result):
         """Show a command's answer and re-read the agent if it reprovisioned."""
         name = line.split()[0].lower()
+        if name in ("/agent", "/plan", "/build"):
+            self.agent_name = getattr(self.agent, "agent_name", self.agent_name)
         if name in ("/resume", "/fork"):
             self._finish_resume(result)
             return
@@ -3906,37 +3950,43 @@ class TUI:
                 "info", text=_SGR_RE.sub("", str(result))))
         if result is not None and name in REPROVISION_COMMANDS:
             self._adopt_agent()
+            if name == "/reload" and self.stdscr is not None:
+                self._init_styles()
         self._dirty = True
 
-    def _is_custom_command(self, line: str) -> bool:
-        """True for a command file: it renders to a prompt, so it is a turn."""
+    def _custom_command(self, line: str):
+        """Resolve once, preserving the case of command file names."""
         registry = self._command_registry()
         if registry is None:
-            return False
+            return None
         try:
-            return hasattr(registry.get(command_name(line)), "render")
+            # Match CommandRegistry.dispatch: built-ins win over files.
+            name = line.split()[0].lstrip("/")
+            if name in registry.builtins or name in getattr(registry, "aliases", {}):
+                return None
+            command = registry.get(name)
+            if command is None and name.lower() not in registry.builtins:
+                command = registry.get(name.lower())
+            return command if hasattr(command, "render") else None
         except Exception:
-            return False
+            return None
 
     # --- commands that need a turn, a worker or a modal --------------------
 
-    def _run_command_turn(self, line: str):
+    def _run_command_turn(self, line: str, custom):
         """A command that expands into a prompt goes through the normal turn.
 
         Running it through the command layer instead would call the REPL's
         blocking send(): a full agent run on the curses thread, printing to a
         stdout the screen owns, with no permission modal.
         """
-        name = command_name(line)
-        prompt = ""
-        if name == "init":
+        if custom is None:
             notice, prompt = prepare_init(self.cwd)
             self.transcript.add(Entry("info", text=notice))
         else:
-            registry = self._command_registry()
             arg = line.strip()[1:].partition(" ")[2].strip()
             try:
-                prompt = registry.get(name).render(arg, self.cwd)
+                prompt = custom.render(arg, self.cwd)
             except Exception as exc:
                 self.transcript.add(Entry("error", text="%s: %s"
                                           % (type(exc).__name__, exc)))
@@ -3953,10 +4003,13 @@ class TUI:
     def _run_command_async(self, line: str):
         """Run a slow command on a worker so the screen keeps drawing."""
         name = command_name(line)
+        changes_session = "/" + name in REPROVISION_COMMANDS or name == "compact"
+        if changes_session and self._switch_blocked():
+            return
         self._run_async(name,
                         lambda: self._call_command(line),
                         lambda result: self._finish_command(line, result),
-                        cancellable=name not in ("update", "resume", "fork"))
+                        cancellable=not changes_session and name != "update")
 
     def _run_async(self, label: str, work, done=None, on_error=None,
                    cancellable: bool = True):
@@ -4012,6 +4065,17 @@ class TUI:
             return True
         return False
 
+    def _switch_blocked(self) -> bool:
+        """A turn must finish on the agent and session that started it."""
+        if not self._blocked_by_noncancellable():
+            if not self.running:
+                return False
+            self.status_hint = "wait for the active turn to finish, or interrupt it first"
+            self._dirty = True
+        if self.dialog is not None:
+            self.dialog.message = self.status_hint
+        return True
+
     def _on_async_done(self, payload):
         on_error = None
         try:
@@ -4044,7 +4108,8 @@ class TUI:
         invisible, the keystrokes go to the screen, and the app looks hung.
         """
         if command_name(line) == "login":
-            self._open_login(line.strip()[1:].partition(" ")[2].strip())
+            provider = line.strip()[1:].partition(" ")[2].strip()
+            self._open_login(provider or self._provider_name())
             return
         self._run_command_async(line)
 
@@ -4055,14 +4120,17 @@ class TUI:
             return {}
 
     def _open_login(self, provider: str = ""):
+        if self._blocked_by_noncancellable():
+            return
         name = provider or self._provider_name()
-        if self._provider_spec(name).get("oauth_provider"):
+        if provider and self._provider_spec(name).get("oauth_provider"):
             # No key exists to type: these sign in with a device code.
             self._open_device_login(name)
             return
         self._open_dialog(FormDialog(
             "login", "Sign in",
-            [FormField("provider", "Provider", name),
+            [FormField("provider", "Provider", name,
+                       hint="Enter to continue, Tab for the API key field"),
              FormField("key", "API key", kind="secret",
                        hint="never echoed; stored in the Haiku keystore when "
                             "one is installed")],
@@ -4071,11 +4139,11 @@ class TUI:
     def _open_device_login(self, provider: str):
         """Start an RFC 8628 device flow and show its code while it polls.
 
-        Two background steps, not one: the code has to appear the moment the
-        provider issues it, because the user needs it to do their half. Polling
-        only starts afterwards, and it can run for minutes — far too long to
-        hold the screen thread, and the reason /login used to look hung.
+        Show the code before polling. Waiting for approval can take minutes,
+        so the screen must stay responsive until the user approves or cancels.
         """
+        if self._switch_blocked():
+            return
         dialog = DeviceDialog(provider)
         self._open_dialog(dialog)
 
@@ -4083,7 +4151,8 @@ class TUI:
             from .oauth import OAuthStore, begin_device_authorization
             store = OAuthStore.for_config(self.config)
             pending = begin_device_authorization(provider)
-            store.save_pending(provider, pending)
+            if not dialog.cancelled.is_set():
+                store.save_pending(provider, pending)
             return pending
 
         def started(pending):
@@ -4111,14 +4180,33 @@ class TUI:
 
     def _poll_device_login(self, dialog, pending):
         provider = dialog.provider
+        cancelled = dialog.cancelled
+
+        def pause(seconds):
+            if cancelled.wait(seconds):
+                raise InterruptedError("sign-in cancelled")
 
         def wait():
-            from .oauth import OAuthStore, poll_device_authorization
-            store = OAuthStore.for_config(self.config)
-            tokens = poll_device_authorization(provider, pending)
-            store.set(provider, tokens)
-            store.clear_pending(provider)
-            return True
+            from .oauth import poll_device_authorization
+            return poll_device_authorization(provider, pending, sleep=pause)
+
+        def approved(tokens):
+            # The screen serializes Esc and approval. A cancelled worker's
+            # result is discarded before this non-cancellable write starts.
+            if self.dialog is not dialog:
+                return
+            dialog.state = "saving"
+            dialog.message = "saving credentials"
+            dialog.url = dialog.code = ""
+
+            def save():
+                from .oauth import OAuthStore
+                store = OAuthStore.for_config(self.config)
+                store.set(provider, tokens)
+                store.clear_pending(provider)
+
+            self._run_async(dialog.message, save, done, on_error=failed,
+                            cancellable=False)
 
         def done(_value):
             if self.dialog is not dialog:
@@ -4126,9 +4214,9 @@ class TUI:
             dialog.state = "done"
             dialog.message = "signed in to %s" % provider
             self._dirty = True
-            # Credentials changed, so the agent has to be rebuilt to pick the
-            # new ones up — the same reprovision /provider does.
-            self._adopt_agent()
+            # Subscription providers re-read the token file at every turn, so
+            # the live agent and its conversation stay exactly as they are.
+            self._setup_cache = None
 
         def failed(error):
             if self.dialog is not dialog:
@@ -4137,9 +4225,11 @@ class TUI:
             dialog.message = error
             self._dirty = True
 
-        self._run_async("waiting for approval", wait, done, on_error=failed)
+        self._run_async("waiting for approval", wait, approved, on_error=failed)
 
     def _save_login(self, form):
+        if self._switch_blocked():
+            return
         values = form.values()
         provider = str(values.get("provider", "")).strip()
         key = str(values.get("key", "")).strip()
@@ -4147,8 +4237,18 @@ class TUI:
             form.message = "provider is required"
             self._dirty = True
             return
+        spec = self._provider_spec(provider)
+        if not spec:
+            form.message = "unknown provider"
+            return
+        if spec.get("oauth_provider"):
+            # Replace the form without discarding the palette beneath it.
+            self.dialog = None
+            self._open_device_login(provider)
+            return
         if not key:
-            form.message = "key is required"
+            form.index = 1
+            form.message = "enter the API key for %s" % provider
             self._dirty = True
             return
         self._close_dialog()
@@ -4156,7 +4256,8 @@ class TUI:
         # that follows re-resolves credentials, so both go on the worker.
         self._run_async("signing in", lambda: self._store_key(provider, key),
                         lambda result: self._finish_command(
-                            "/provider %s" % self._provider_name(), result))
+                            "/provider %s" % self._provider_name(), result),
+                        cancellable=False)
 
     def _store_key(self, provider: str, key: str) -> str:
         """Worker-thread half of /login: save the key, then reprovision."""
@@ -4257,6 +4358,9 @@ class TUI:
                                       % (type(exc).__name__, exc)))
             return
         if result == DIALOG_CANCEL:
+            if isinstance(dialog, DeviceDialog) and dialog.state in ("starting", "waiting"):
+                dialog.cancelled.set()
+                self._cancel_async()
             self._dialog_back()
             return
         if result == DIALOG_SUBMIT:
@@ -4312,11 +4416,15 @@ class TUI:
     # --- dialogs: the command palette ------------------------------------
 
     def _keys(self, command: str) -> str:
-        """First chord bound to `command`, for a palette row's key hint."""
-        try:
-            return (self.keymap.describe(command) or "").split(",")[0].strip()
-        except Exception:
+        return self.keymap.first_active(command, TOP_LEVEL_COMMANDS)
+
+    def _input_hint(self, key: str) -> str:
+        """A hard-coded Ctrl shortcut only works if it reaches _input_key."""
+        event = keybind.KeyEvent(key, ctrl=True)
+        if self.keymap.is_leader(event) or self.keymap.commands_for(
+                event, among=TOP_LEVEL_COMMANDS + INPUT_COMMANDS):
             return ""
+        return event.text
 
     def _command_registry(self):
         """The command layer's CommandRegistry, when the callback exposes one.
@@ -4335,44 +4443,98 @@ class TUI:
 
     def _slash_runner(self, name: str):
         def run():
+            if name in PALETTE_FORMS:
+                self._palette_argument(name, *PALETTE_FORMS[name])
+                return
             self._dispatch_command("/" + name)
         return run
 
+    def _palette_argument(self, name: str, title: str, label: str):
+        """Collect a required slash argument without replacing a draft prompt."""
+        blocked = (self._switch_blocked if name == "logout"
+                   else self._blocked_by_noncancellable)
+        if blocked():
+            return
+
+        def submit(form):
+            if blocked():
+                form.message = self.status_hint
+                return
+            value = form.field.value.strip()
+            if not value:
+                form.message = "%s is required" % label.lower()
+                return
+            if (name == "logout" and self.config is not None
+                    and value not in self.config.data.get("providers", {})):
+                form.message = "unknown provider"
+                return
+            # Do not let the rest of a multiline paste submit the draft
+            # behind this single-line form.
+            self._key_backlog.clear()
+            try:
+                curses.flushinp()
+            except curses.error:
+                pass
+            self._close_dialog()
+            self._dispatch_command("/%s %s" % (name, value))
+
+        self._open_dialog(FormDialog(name, title, [FormField(name, label)],
+                                     payload={"submit": submit}))
+
     def _build_palette(self) -> "palette.CommandPalette":
-        registry = palette.CommandPalette()
+        # Resolve keyboard actions through the main screen's dispatch table.
+        # Embedders without a config or command bridge get disabled rows for
+        # the actions they cannot run.
+        bindings = {
+            "session.new": "session_new",
+            "session.list": "session_list",
+            "status.view": "status_view",
+            "help.show": "help_show",
+            "app.exit": "app_exit",
+        }
+        handlers = {"reasoning.toggle": self._toggle_reasoning}
+        if self.config is not None:
+            bindings.update({
+                "model.list": "model_list",
+                "provider.list": "model_provider_list",
+                "model.cycle_recent": "model_cycle_recent",
+            })
+            handlers.update({
+                "provider.add": self._open_add_provider,
+                "provider.default": self._open_providers,
+                "auth.login": self._open_login,
+            })
+        if self.on_command is not None:
+            bindings.update({
+                "session.rename": "session_rename",
+                "session.compact": "session_compact",
+                "session.undo": "messages_undo",
+                "session.export": "session_export",
+            })
+            handlers.update({
+                "auth.logout": self._slash_runner("logout"),
+                "permission.list": self._slash_runner("permissions"),
+                "tool.list": self._slash_runner("tools"),
+                "todo.list": self._slash_runner("todos"),
+            })
+        handlers.update({cid: getattr(self, BINDING_ACTIONS[binding])
+                         for cid, binding in bindings.items()})
+        registry = palette.build_default_palette(handlers)
+        for cid in registry.ids():
+            command = registry.get(cid)
+            command.keys = self._keys(bindings[cid]) if cid in bindings else ""
+        registry.get("reasoning.toggle").keys = (
+            self._keys("display_thinking") or self._input_hint("r"))
+        registry.get("session.undo").enabled = self._undo_available
+
         add = registry.register
-        add("session.new", "New session", "Start a fresh conversation",
-            "Session", self._new_session, self._keys("session_new"))
-        add("session.list", "List sessions", "Resume a saved session",
-            "Session", self._open_sessions, self._keys("session_list"))
-        add("session.compact", "Compact session",
-            "Summarise the history to free up context", "Session",
-            self._compact_session, self._keys("session_compact"))
-        add("model.list", "List models", "Switch the active model", "Model",
-            self._open_models, self._keys("model_list"))
-        add("provider.list", "List providers", "Browse and switch provider",
-            "Model", self._open_providers, self._keys("model_provider_list"))
-        add("model.cycle_recent", "Cycle recent model",
-            "Jump to the next recently used model", "Model",
-            self._cycle_recent_next, self._keys("model_cycle_recent"))
-        add("provider.add", "Add provider", "Register a new endpoint",
-            "Config", self._open_add_provider)
         add("agent.list", "List agents", "Switch the active agent", "Agent",
             self._open_agents, self._keys("agent_list"))
-        add("status.view", "Status", "Setup, tokens and context usage",
-            "View", self._open_status, self._keys("status_view"))
-        add("help.show", "Help", "Keybindings", "View", self._open_help,
-            self._keys("help_show"))
-        add("reasoning.toggle", "Toggle reasoning",
-            "Show or hide model reasoning blocks", "View",
-            self._toggle_reasoning, "ctrl+r")
         add("tool.expand", "Expand tool output",
             "Show folded tool output in full", "View", self._toggle_expand,
-            "ctrl+o")
+            self._keys("tool_details") or self._input_hint("o"))
         add("app.redraw", "Redraw", "Repaint the screen", "View",
-            self._redraw, "ctrl+l")
-        add("app.exit", "Exit", "Quit haikode", "App", self._quit_app,
-            self._keys("app_exit"))
+            self._redraw, self._input_hint("l"))
         self._register_slash_commands(registry)
         return registry
 
@@ -4385,7 +4547,8 @@ class TUI:
         except Exception:
             pass
         for name in sorted(getattr(source, "builtins", None) or {}):
-            if name in SLASH_SHADOWED:
+            if name in SLASH_SHADOWED or (name == "login"
+                                          and self.config is None):
                 continue
             builtin = source.builtins[name]
             # Undo is only real if the snapshots were written. Offering it
@@ -4395,6 +4558,9 @@ class TUI:
                               getattr(builtin, "help", ""), "Commands",
                               self._slash_runner(name), enabled=enabled)
         for name in sorted(getattr(source, "custom", None) or {}):
+            if (name.lower() in SCREEN_ALIASES or name.lower() in source.builtins
+                    or name.lower() in getattr(source, "aliases", {})):
+                continue
             command = source.custom[name]
             try:
                 summary = command.summary()
@@ -4406,7 +4572,7 @@ class TUI:
     def _open_commands(self):
         self._palette = self._build_palette()
         self._open_dialog(Dialog(
-            "commands", "Commands", self._palette.items(),
+            "commands", "Commands", select=self._palette.select_list(),
             placeholder="Search commands",
             payload={"submit": self._run_palette_item}))
 
@@ -4526,6 +4692,8 @@ class TUI:
                          keep_cursor=True)
 
     def _select_model(self, item):
+        if self._switch_blocked():
+            return
         catalog = self._catalog()
         if catalog is None:
             return
@@ -4535,12 +4703,25 @@ class TUI:
         self.transcript.add(Entry("info", text="model → %s" % selected.id))
 
     def _cycle_recent(self, step: int):
+        self._cycle_model(step, favourite=False)
+
+    def _cycle_favourite_next(self):
+        self._cycle_model(1, favourite=True)
+
+    def _cycle_favourite_previous(self):
+        self._cycle_model(-1, favourite=True)
+
+    def _cycle_model(self, step: int, favourite: bool):
+        if self._switch_blocked():
+            return
         catalog = self._catalog()
         if catalog is None:
             return
-        ref = catalog.cycle_recent(self._current_model_id() or None, step)
+        cycle = catalog.cycle_favourite if favourite else catalog.cycle_recent
+        ref = cycle(self._current_model_id() or None, step)
         if ref is None:
-            self.status_hint = "no recent models yet"
+            self.status_hint = ("no favourite models yet" if favourite
+                                else "no recent models yet")
             self._dirty = True
             return
         catalog.select(ref)
@@ -4580,9 +4761,8 @@ class TUI:
     def _sign_in_to(self, item):
         """Sign in to the highlighted provider, by key or device code."""
         name = getattr(item, "value", "") or getattr(item, "id", "")
-        if not name or name == "__add__":
+        if not name or name == "__add__" or self._switch_blocked():
             return
-        self._close_dialog()
         self._open_login(str(name))
 
     def _load_providers_async(self, catalog):
@@ -4601,6 +4781,8 @@ class TUI:
     def _select_provider(self, item):
         if item.value == "__add__":
             self._open_add_provider()
+            return
+        if self._switch_blocked():
             return
         from . import models
         ok, message = models.set_default(self.config, item.value)
@@ -4708,6 +4890,8 @@ class TUI:
         dialog.set_items(items)
 
     def _resume_session(self, item):
+        if self._switch_blocked():
+            return
         self._close_dialog()
         result = None
         if self.on_command is not None:
@@ -4986,26 +5170,22 @@ class TUI:
                                  mode="pane"))
 
     def _open_help(self):
-        lines = []
-        for command, (_default, description) in keybind.DEFINITIONS.items():
-            keys = self.keymap.describe(command)
-            if not keys:
-                continue
-            suffix = " (not available)" if command in UNAVAILABLE_BINDINGS else ""
-            lines.append("%-26s %s%s" % (keys, description, suffix))
+        lines = ["%-26s %s" % row
+                 for row in self.keymap.help_rows(UNAVAILABLE_BINDINGS)]
         lines.append("")
         lines.append("%-26s %s" % ("/new /status /help", "screen commands"))
-        lines.append("%-26s %s" % ("ctrl+p", "everything else"))
+        shortcut = self._keys("command_list")
+        if shortcut:
+            lines.append("%-26s %s" % (shortcut, "everything else"))
         self._open_dialog(Dialog("help", "Keybindings", text_items(lines),
                                  mode="pane"))
 
     # --- bindings without a dialog ----------------------------------------
 
     def _new_session(self):
-        if self.running:
-            self._interrupt()
-        # Orphan the in-flight run so its late events cannot land in the fresh
-        # transcript; _pump drops anything carrying the old token.
+        if self._switch_blocked():
+            return
+        # Discard late events from the previous session.
         self._run_token = None
         self.running = False
         self._stream_entry = None
@@ -5040,10 +5220,7 @@ class TUI:
         self._dispatch_command("/undo")
 
     def _start_rename(self):
-        self.buffer = "/rename "
-        self.cursor = len(self.buffer)
-        self.status_hint = "type the new session name and press enter"
-        self._dirty = True
+        self._palette_argument("rename", *PALETTE_FORMS["rename"])
 
     def _toggle_reasoning(self):
         self.opts.show_reasoning = not self.opts.show_reasoning
@@ -5209,14 +5386,14 @@ class TUI:
         if provider and self.on_command is not None:
             self._run_async("switching to %s" % provider,
                             lambda: self._call_command("/provider %s" % provider),
-                            lambda _result: self._adopt_reprovisioned())
+                            self._adopt_reprovisioned, cancellable=False)
             return
         self._adopt_reprovisioned()
 
-    def _adopt_reprovisioned(self, _result=None):
+    def _adopt_reprovisioned(self, result=None):
+        if str(result or "").startswith("[error]"):
+            self.transcript.add(Entry("error", text=str(result)))
         self._adopt_agent()
-        self._context = None
-        self._setup_cache = None
 
     def _agent_label(self) -> str:
         name = self.agent_name
@@ -5242,7 +5419,7 @@ class TUI:
         with is the only way /help can list them without duplicating a table
         that would drift.
         """
-        leader = self._keys("leader") or "ctrl+x"
+        leader = self.keymap.describe("leader").split(",")[0] or "ctrl+x"
         text = (
             "dialogs\n"
             "  ctrl+p         commands    %-8s m              models\n"
@@ -5991,6 +6168,10 @@ class TUI:
         body_height = 1
         needs_draw = True
         fullscreen = False
+        # Keys already headed for the prompt must not authorize a tool.
+        # Arm only after three quiet input polls (about 270 ms) following
+        # the first visible frame. A burst split across reads resets this.
+        quiet_polls = 0
 
         while True:
             rows, cols = self._size()
@@ -6025,7 +6206,8 @@ class TUI:
                     self._addstr(top + 3 + body_height,
                                  max(left + 2, left + width - len(more) - 3),
                                  more, self._attr("hint"))
-                options = "[o]nce   [a]lways   [r]eject      (esc rejects)"
+                options = ("Pause typing to answer   (esc rejects)" if quiet_polls < 3
+                           else "[o]nce   [a]lways   [r]eject      (esc rejects)")
                 self._addstr(top + height - 2, left + 2, options[:width - 4],
                              self._attr("modal_border"))
                 try:
@@ -6036,6 +6218,13 @@ class TUI:
                 needs_draw = False
 
             try:
+                if quiet_polls < 3:
+                    incoming = self._read_key()
+                    if incoming in (3, 27):
+                        return "reject"
+                    quiet_polls = quiet_polls + 1 if incoming is None else 0
+                    needs_draw = quiet_polls == 3
+                    continue
                 action = self._modal_key()
             except KeyboardInterrupt:
                 action = "reject"

@@ -21,6 +21,21 @@ numbers, exact commands and concrete findings rather than summaries.
 """
 
 
+def new_subagent(ctx, **options):
+    """Isolate history while sharing the turn's interrupt and activity counters."""
+    from ..agent import Agent
+
+    sub = Agent(cwd=ctx.cwd, **options)
+    sub.ctx.subagent_depth = getattr(ctx, "subagent_depth", 0) + 1
+    sub.ctx.aborted = ctx.aborted
+    # Same counters as the parent, so the footer sees nested activity.
+    sub.ctx.activity = ctx.activity
+    sub.ctx.activity_since = ctx.activity_since
+    sub.ctx.activity_detail = ctx.activity_detail
+    sub.ctx.activity_lock = ctx.activity_lock
+    return sub
+
+
 def _run_sub(sub, args, label, ctx):
     return sub.run(args["prompt"], on_text=None,
                    on_event=lambda kind, payload: ctx.on_progress(
@@ -60,8 +75,6 @@ class TaskTool(Tool):
     }
 
     def execute(self, args: Dict[str, Any], ctx: ToolContext) -> ToolResult:
-        from ..agent import Agent  # late import: Agent imports the registry
-
         parent = getattr(ctx, "agent", None)
         if parent is None:
             raise RuntimeError("task tool requires an agent context")
@@ -123,11 +136,11 @@ class TaskTool(Tool):
                     provider.abort = abort
             model = want_model
 
-        sub = Agent(
+        sub = new_subagent(
+            ctx,
             provider=provider,
             model=model,
             permissions=ctx.permissions,
-            cwd=ctx.cwd,
             max_steps=MAX_SUBAGENT_STEPS,
             system_prompt=SUBAGENT_PROMPT,
             tool_names=[n for n in parent.tools if n != "task"],
@@ -139,23 +152,16 @@ class TaskTool(Tool):
         # already encoded the full precedence (call > definition > inherit),
         # so it is re-asserted here.
         sub.model = model
+        # Serial calls share the original snapshots, including on failure.
+        # A later task must not replace an earlier pre-turn original.
+        sub.ctx.modified_files = ctx.modified_files
         sub.ctx.read_files = ctx.read_files
-        sub.ctx.subagent_depth = depth + 1
-        sub.ctx.aborted = ctx.aborted
-        # Same counters as the parent, so the footer sees nested activity.
-        sub.ctx.activity = ctx.activity
-        sub.ctx.activity_since = ctx.activity_since
-        sub.ctx.activity_detail = ctx.activity_detail
-        sub.ctx.activity_lock = ctx.activity_lock
-
         token = ctx.activity_begin("agent", label)
         try:
             result = _run_sub(sub, args, label, ctx)
         finally:
             ctx.activity_end("agent", token)
 
-        # Surface the sub-agent's file modifications to the parent for revert.
-        ctx.modified_files.update(sub.ctx.modified_files)
         # Agent.run() absorbs its own ToolAborted so the sub-agent's history
         # stays well-formed, and it returns whatever text it had. Without this
         # the parent would record an interrupted delegation as a completed tool

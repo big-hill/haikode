@@ -569,11 +569,23 @@ class Keymap:
             return ""
         return ", ".join(self._chord_text(chord, expand_leader) for chord in chords)
 
-    def help_rows(self) -> List[Tuple[str, str]]:
+    def first_active(self, command: str, among: Iterable[str]) -> str:
+        """First reachable shortcut in this focus, without arming the leader."""
+        for chord in self.bindings_for(command):
+            if self.is_leader(chord) or (chord.leader and not self.leader_chords()):
+                continue
+            matches = self.commands_for(chord, among, leader=chord.leader)
+            if matches and matches[0] == command:
+                return self._chord_text(chord, expand_leader=True)
+        return ""
+
+    def help_rows(self, unavailable: Iterable[str] = ()) -> List[Tuple[str, str]]:
         """(keys, description) for every bound command; leader first, then A-Z."""
         names = [name for name, chords in self._bindings.items() if chords]
         names.sort(key=lambda name: (name != "leader", name))
-        return [(self.describe(name), DESCRIPTIONS.get(name, name)) for name in names]
+        return [(self.describe(name), DESCRIPTIONS.get(name, name)
+                 + (" (not available)" if name in unavailable else ""))
+                for name in names]
 
     def _chord_text(self, chord: Chord, expand_leader: bool) -> str:
         if not chord.leader or not expand_leader:

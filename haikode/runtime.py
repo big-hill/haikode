@@ -245,10 +245,14 @@ def build_provider(config: Any, name: Optional[str] = None) -> Provider:
         from .providers.subscription import (ChatGPTSubscriptionProvider,
                                              SuperGrokSubscriptionProvider)
         store = OAuthStore.for_config(_credential_source(config))
-        cls = (ChatGPTSubscriptionProvider if dialect == "chatgpt"
-               else SuperGrokSubscriptionProvider)
-        return cls(store, prov.get("base_url", ""),
-                   stall_timeout=_stall(prov))
+        if dialect == "chatgpt":
+            from .models import ModelCatalog
+            catalog = ModelCatalog(_credential_source(config))
+            return ChatGPTSubscriptionProvider(
+                store, prov.get("base_url", ""), stall_timeout=_stall(prov),
+                effort_lookup=lambda model: catalog.efforts_for(selected, model))
+        return SuperGrokSubscriptionProvider(
+            store, prov.get("base_url", ""), stall_timeout=_stall(prov))
 
     key = config.get_api_key(selected)
     if dialect == "anthropic":
@@ -302,6 +306,24 @@ def _stall(prov: dict) -> float:
 def _credential_source(config: Any) -> Any:
     """The real Config behind a merged view — OAuth tokens are never per-project."""
     return getattr(config, "base", config)
+
+
+def parallel_limit(value):
+    """Parse an explicit command-line or session concurrency limit."""
+    if not str(value).isdecimal():
+        raise ValueError("expected a non-negative integer")
+    return int(value)
+
+
+def default_parallel_limit(config):
+    # Only a user setting can opt into extra requests, never a project file.
+    value = config.data.get("parallel_agents")
+    if value is None:
+        return None
+    try:
+        return parallel_limit(value)
+    except ValueError:
+        return 0
 
 
 def build_agent(config: Config, provider_name: str = "", cwd: str = ".",
@@ -412,6 +434,7 @@ def build_agent(config: Config, provider_name: str = "", cwd: str = ".",
         instructions=instructions,
         warnings=warnings,
     )
+    agent.parallel_limit = default_parallel_limit(config)
     # Diagnostics after edit/write are switched on by this one assignment:
     # the tools already read ctx.lsp (tool/diagnostics.py) and did so for as
     # long as nothing ever set it. Lazy by design — no server process exists

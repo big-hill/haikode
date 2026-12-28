@@ -522,7 +522,7 @@ class BuildDefaultPaletteTest(unittest.TestCase):
         self.assertIn("provider.list", found)
         self.assertNotIn("app.exit", found)
         select.query = "session"
-        self.assertEqual([i.id for i, _ in select.matches][0], "session.new")
+        self.assertEqual(select.matches[0][0].id, "session.list")
 
     def test_key_hints_come_from_the_keybind_table(self):
         palette = build_default_palette({})

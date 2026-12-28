@@ -460,6 +460,23 @@ class TestSessionFlags(CLITestCase):
         self.assertEqual(code, EXIT_OK)
         self.assertIn("Resumed", out)
 
+    def test_fork_preserves_only_reported_output_counts(self):
+        session = self.seed_session()
+        self.script(text_turn())
+        code, _, err = self.run_main(
+            ["-C", self.dir, "--session", session.id, "carry on"])
+        self.assertEqual(code, EXIT_OK, err)
+        original = session.store.load(session.id)
+        self.assertEqual(original.recorded_tokens(), {original.seqs[-1]: 5})
+        self.script([CompletionChunk(text="no usage", stop_reason="stop")])
+        code, _, err = self.run_main(
+            ["-C", self.dir, "--session", session.id, "--fork", "continue"])
+        self.assertEqual(code, EXIT_OK, err)
+        rows = session.store.list_sessions(cwd=self.dir)
+        fork = session.store.load(next(r["id"] for r in rows if r["id"] != session.id))
+        self.assertEqual(fork.recorded_tokens(), {fork.seqs[-3]: 5})
+        self.assertEqual(fork.token_totals()["counted"], 1)
+
     def test_fork_leaves_the_original_untouched(self):
         session = self.seed_session()
         self.script(text_turn())
@@ -530,6 +547,15 @@ class TestSessionSubcommand(CLITestCase):
         self.assertEqual(code, EXIT_OK)
         self.assertIn(session.id[:8], out)
         self.assertIn("Fix the parser", out)
+
+    def test_unarchive_returns_a_hidden_session_to_the_default_list(self):
+        session = self.seed_session()
+        session.archive()
+        self.assertNotIn(session.id[:8], self.run_session(["list"])[1])
+        self.assertIn(session.id[:8], self.run_session(["list", "--all"])[1])
+        code, _, err = self.run_session(["unarchive", session.id[:8]])
+        self.assertEqual(code, EXIT_OK, err)
+        self.assertIn(session.id[:8], self.run_session(["list"])[1])
 
     def test_list_json_is_machine_readable(self):
         session = self.seed_session()

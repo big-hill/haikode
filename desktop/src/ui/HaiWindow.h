@@ -36,6 +36,7 @@ private:
 			void				_SetRunning(bool running);
 			void				_AddModelChoice(const BString& provider,
 									const BString& model);
+			void				_RequestEfforts();
 			void				_SendRouting();
 			void				_ClearPendingApprovals();
 			void				_AppendStyledLabel(const char* label, bool isUser);
@@ -74,6 +75,7 @@ private:
 			BString				fAgentProvider;
 			BString				fAgentModel;
 			BString				fCurrentEffort;
+			uint32				fEffortRequest;
 			bool				fRunning;
 			bool				fStreamed;
 			bool				fReasoningOpen;

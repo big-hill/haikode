@@ -79,6 +79,25 @@ class WiringTestCase(unittest.TestCase):
 
 
 class TestProjectConfigReachesTheAgent(WiringTestCase):
+    def test_project_theme_controls_terminal_colours(self):
+        from haikode import tui
+        for theme, accent in (("mono", None), ("light", tui.curses.COLOR_BLUE),
+                              ("unknown", tui.curses.COLOR_CYAN)):
+            with self.subTest(theme=theme):
+                self.write_project(theme=theme)
+                agent = self.build()
+                ui = tui.TUI(lambda: agent, self.config, self.dir, agent=agent)
+                with patch.multiple(tui.curses, create=True, COLORS=8, COLOR_PAIRS=64,
+                                    has_colors=lambda: True, start_color=lambda: None,
+                                    use_default_colors=lambda: None, color_pair=lambda i: 0), \
+                        patch.object(tui.curses, "init_pair") as init_pair:
+                    ui._init_styles()
+                    colours = [args[1] for args, _ in init_pair.call_args_list]
+                    if accent is None:
+                        self.assertEqual(colours, [])
+                    else:
+                        self.assertIn(accent, colours)
+
     def test_model_and_provider_override(self):
         self.write_project(model="anthropic/claude-sonnet-5")
         agent = self.build()
@@ -330,6 +349,16 @@ class TestREPLCommandsAreRegistered(REPLTestCase):
 
 
 class TestREPLDelegates(REPLTestCase):
+    def test_cost_estimate_uses_explicit_session_rates_only(self):
+        self.repl.agent.usage.record({"input": 1000000, "output": 500000,
+                                      "cache_read": 1000000})
+        summary = self.run_command("/cost")
+        self.assertIn("$4.00 (cache excluded)", self.run_command("/cost 2 4"))
+        self.assertIn("$4.50", self.run_command("/cost 2 4 0.5 1"))
+        for rates in ("1", "2 -1", "nan 1", "1 inf", "2 words", "1 2 3"):
+            self.assertIn("Usage:", self.run_command("/cost " + rates))
+        self.assertEqual(self.run_command("/cost"), summary)
+
     def test_status_uses_the_status_module(self):
         with patch.object(status_mod, "collect",
                           wraps=status_mod.collect) as collect:
