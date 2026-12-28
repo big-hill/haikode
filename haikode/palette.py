@@ -276,27 +276,24 @@ def match_item(item: PaletteItem, query: str) -> Optional[Tuple[int, List[int]]]
     "config" finds a command by its category, but the returned positions are
     always title positions -- that is the string the UI highlights.
     """
-    if not (query or "").split():
-        return 0, []
+    # Fuzzy titles allow abbreviations. Require contiguous matches in
+    # secondary text so "undo" cannot select an unrelated /farewell.
     total = 0
-    positions: List[int] = []
-    matched = False
-    result = fuzzy_score(query, item.title)
-    if result is not None:
-        total += result[0] * TITLE_WEIGHT
-        positions = result[1]
-        matched = True
-    for text, weight in ((item.category, CATEGORY_WEIGHT),
-                         (item.description, DESCRIPTION_WEIGHT)):
-        if not text:
-            continue
-        result = fuzzy_score(query, text)
-        if result is not None:
-            total += result[0] * weight
-            matched = True
-    if not matched:
-        return None
-    return total, positions
+    positions: set = set()
+    for term in (query or "").split():
+        hit = _score_term(term, item.title)
+        if hit is not None:
+            total += hit[0] * TITLE_WEIGHT
+            positions.update(hit[1])
+        for text, weight in ((item.category, CATEGORY_WEIGHT),
+                             (item.description, DESCRIPTION_WEIGHT)):
+            if text and term.lower() in text.lower():
+                hit = _score_term(term, text)
+                if hit is not None:
+                    total += hit[0] * weight
+        if hit is None:
+            return None
+    return total, sorted(positions)
 
 
 # --------------------------------------------------------------------------
@@ -446,8 +443,7 @@ class SelectList:
         return self._step(delta * self._page_size, wrap=False)
 
     def home(self) -> Optional[PaletteItem]:
-        self._cursor = self._settle(0, 1, wrap=False)
-        return self.selected
+        return self.move_to(0)
 
     def end(self) -> Optional[PaletteItem]:
         self._cursor = self._settle(len(self._matches) - 1, -1, wrap=False)
@@ -455,7 +451,7 @@ class SelectList:
 
     def reset_cursor(self) -> None:
         """Back to the top; the TUI calls this when a dialog is reopened."""
-        self._cursor = self._settle(0, 1, wrap=False)
+        self.home()
 
     # -- views --
 
@@ -682,35 +678,35 @@ class CommandPalette:
 # packages/tui/src/config/keybind.ts, where the leader is ctrl+x.
 DEFAULT_COMMANDS: Tuple[Tuple[str, str, str, str, str], ...] = (
     ("session.new", "New session",
-     "Start a fresh session in this directory", "Session", "<leader>n"),
+     "Start a fresh conversation", "Session", "<leader>n"),
     ("session.list", "List sessions",
-     "Switch to another session", "Session", "<leader>l"),
+     "Switch to a saved session or resume one", "Session", "<leader>l"),
     ("session.rename", "Rename session",
-     "Give the current session a new title", "Session", "ctrl+r"),
+     "Change the title", "Session", "ctrl+r"),
     ("session.compact", "Compact session",
      "Summarise the history to free up context", "Session", "<leader>c"),
     ("session.undo", "Undo message",
      "Revert the last message and its edits", "Session", "<leader>u"),
     ("session.export", "Export session",
-     "Write the transcript to a file", "Session", "<leader>x"),
+     "Show the transcript (save with /export <path>)", "Session", "<leader>x"),
 
     ("model.list", "List models",
      "Switch the active model", "Model", "<leader>m"),
     ("provider.list", "List providers",
-     "Browse configured and available providers", "Model", "ctrl+a"),
+     "Browse and switch provider", "Model", "ctrl+a"),
     ("model.cycle_recent", "Cycle recent model",
      "Jump to the next recently used model", "Model", "f2"),
 
     ("provider.add", "Add provider",
-     "Register a new provider endpoint", "Config", ""),
+     "Register a new endpoint", "Config", ""),
     ("provider.default", "Set default provider",
-     "Choose the provider new sessions start with", "Config", ""),
+     "Switch now and use it for new sessions", "Config", ""),
     ("auth.login", "Login",
-     "Store an API key for a provider", "Config", ""),
+     "Sign in with an API key or device code", "Config", ""),
     ("auth.logout", "Logout",
-     "Remove a stored API key", "Config", ""),
+     "Remove saved provider credentials", "Config", ""),
     ("permission.list", "Permissions",
-     "Review what tools may do without asking", "Config", ""),
+     "Review tool permissions and session grants", "Config", ""),
 
     ("status.view", "Status",
      "Setup, tokens and context usage", "View", "<leader>s"),

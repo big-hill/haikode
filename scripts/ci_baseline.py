@@ -1,39 +1,13 @@
-"""Run the suite and assert the documented baseline, for CI.
-
-The README's correctness claim is precise: exactly four failures, all in
-tests/test_wiring_audit.py (the wiring backlog kept as executable debt),
-zero errors. A fifth failure is a regression; fewer means someone fixed
-the backlog without updating the claim. Both should fail the build.
-"""
+"""Run the full suite, including the wiring audit, without failure exemptions."""
 
 import sys
 import unittest
-
-EXPECTED_WIRING_FAILURES = 4
 
 
 def main() -> int:
     suite = unittest.TestLoader().discover("tests")
     result = unittest.TextTestRunner(verbosity=1, buffer=True).run(suite)
-
-    wiring = [test for test, _ in result.failures
-              if "test_wiring_audit" in str(test)]
-    other = [test for test, _ in result.failures
-             if "test_wiring_audit" not in str(test)]
-
-    print()
-    print("baseline: %d wiring-audit failures (documented: %d), "
-          "%d other failures, %d errors"
-          % (len(wiring), EXPECTED_WIRING_FAILURES,
-             len(other), len(result.errors)))
-    for test in other:
-        print("  unexpected failure: %s" % test)
-    for test, _ in result.errors:
-        print("  error: %s" % test)
-
-    ok = (not other and not result.errors
-          and len(wiring) == EXPECTED_WIRING_FAILURES)
-    return 0 if ok else 1
+    return 0 if result.testsRun and result.wasSuccessful() else 1
 
 
 if __name__ == "__main__":

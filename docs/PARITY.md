@@ -1,10 +1,8 @@
 # haikode vs opencode — verified parity
 
 **Last parity audit: 2026-08-12**, against the opencode checkout at
-`scratchpad/opencode-src` (`packages/opencode`, `packages/tui`). The current
-2026-08-18 haikode baseline is 2521 tests: 4 skips and **exactly 4
-deliberate failures**, all in `tests/test_wiring_audit.py`, which pin the
-remaining dead code described below.
+`scratchpad/opencode-src` (`packages/opencode`, `packages/tui`). The wiring audit now
+passes without exemptions. The feature gaps below still need separate checks.
 
 This document exists to stop us fooling ourselves. The failure mode it guards
 against is real and has already happened here once: a module can be complete,
@@ -50,7 +48,7 @@ Every row was checked three ways:
 | Automatic compaction | `session/compaction.ts` | **Yes** | `Agent` keeps a lossless raw transcript and a separate provider-facing history. A successful summary is latched across tool rounds and stored as a validated SQLite context checkpoint, so a fresh desktop worker reuses it; failed summaries remain transient. The budget uses the per-model **input** window and a live provider-calibrated estimate that includes tool schemas. `/compact` and `/compact undo` remain for durable manual control |
 | Prompt queueing while a run is in flight | yes (`session_queued_prompts`) | **Yes** | prompts typed mid-run land in a pinned band above the prompt (`build_pinned_queue_lines`); `ctrl+x q` (`<leader>q`) opens an edit/drop dialog; a steered message (`/steer`, `agent.steer`/`pending_steering`) reaches the model at its next step and is cleared on interrupt |
 | Sub-agents (`task` tool) | yes | **Yes** | `tool/task.py` → nested `Agent`, with a `subagent_type` argument; `general` and `explore` built-ins plus custom subagents |
-| Cost accounting in currency | yes | **No** | `/cost` prints token totals (`usage.summary_line`); `usage.estimate_cost()` still has **no caller** and there is still no price table |
+| Cost accounting in currency | yes | **Partial** | `/cost` accepts explicit USD rates per million tokens for a session estimate. No automatic price table. |
 
 ## 2. Providers and auth
 
@@ -140,7 +138,7 @@ code-mode, external-directory`.
 | `$schema` / JSON-schema publishing | yes | **No** | |
 | Variable interpolation (`{env:…}`, `{file:…}`) | `config/variable.ts` | **No** | |
 | `mcp` block honoured | yes | **Yes** | read by `runtime.build_agent()` (runtime.py:388–395), which builds the `MCPManager` from it (§9) |
-| `theme`, `username` honoured | yes | **No** | accepted and validated, never read; `theme` is pinned as the config audit's deliberate failure (`ProjectConfigKeysThatGoNowhere`) |
+| `theme`, `username` honoured | yes | **Partial** | The TUI reads `theme` at startup and reload. `username` has no effect. |
 | Custom `shell` honoured | yes | **Yes** | `runtime.build_agent()` assigns the effective setting to `agent.ctx.shell`, which the bash tool consumes |
 | Managed / enterprise config | yes | **n/a** | |
 
@@ -154,7 +152,7 @@ code-mode, external-directory`.
 | Inline `` !`shell` `` | yes | **Yes** | 10 s timeout |
 | `@file` mentions | yes | **Yes** | `expand_mentions()` |
 | Custom command `agent:` / `model:` frontmatter | yes | **No** | still parsed into `CustomCommand.agent` / `.model` and then **never read** — `CommandRegistry.dispatch()` (commands.py:424) returns only the rendered prompt |
-| Command palette (`ctrl+p`) | `command-palette.tsx` | **Yes** | `CommandBridge` (main.py:600) exposes the registry to the TUI, which registers every builtin (minus 12 shadowed duplicates) and every custom command (`tui._register_slash_commands`). The old `__self__` probe that left the palette empty is gone |
+| Command palette (`ctrl+p`) | `command-palette.tsx` | **Yes** | `TUI._build_palette` binds `palette.DEFAULT_COMMANDS` through `build_default_palette`. `CommandBridge` supplies the remaining built-in and custom slash commands. |
 | Tab completion of command names | yes | **Yes** | |
 | `/init` scaffolding | yes | **Yes** | `turn.prepare_init()` writes `haikode.json`, then has the model write `AGENTS.md`; shared by REPL and TUI |
 
@@ -171,7 +169,7 @@ Verified by rendering the real program with `tests/render_tui.py`.
 | Status line (model, cwd, agent, tokens) | yes | **Yes** | context remains beside the prompt instead of being duplicated |
 | Leader key (`ctrl+x`) with pending indicator | yes | **Yes** | |
 | Keybinds configurable from config | `config/keybind.ts` | **Yes** | `keybinds` block; unknown names warn |
-| Command palette | yes | **Yes** | 14 UI actions plus every slash and custom command (see §7). The curated `palette.DEFAULT_COMMANDS` table is still unused, so 9 of its ids (`session.undo`, `session.export`, `session.rename`, `auth.login`, `auth.logout`, `permission.list`, `provider.default`, `todo.list`, `tool.list`) exist only as `/`-commands, not as named palette actions — pinned as two deliberate audit failures |
+| Command palette | yes | **Yes** | Standard actions plus agent selection, tool expansion and redraw. The palette uses the active keymap and requires an idle, persisted session before offering or running undo. `tests.test_turn.TUICommandPalette` covers keyboard dispatch and cancellation. [Physical Haiku PTY checks](../VERIFICATION.md#automated-checks) passed on x86_64. Interactive Terminal and native sign-in checks remain open. |
 | Queued-prompt band + dialog | yes | **Yes** | pinned band between plan and prompt; `ctrl+x q` edits/drops; steered items labelled "taken at the next step" |
 | Model dialog, favourites, recents | `dialog-model.tsx` | **Yes** | `ctrl+x m`; `ctrl+f` favourite, `ctrl+a` to providers |
 | Provider dialog + add-provider form | `dialog-provider.tsx` | **Yes** | |
@@ -180,7 +178,7 @@ Verified by rendering the real program with `tests/render_tui.py`.
 | Status dialog | `dialog-status.tsx` | **Yes** | `ctrl+x s` |
 | Help / keybinding dialog | via palette | **Yes** | every definition has a focused dispatch path; unavailable curses-port features are labelled instead of silently swallowing a configured chord |
 | MCP dialog | `dialog-mcp.tsx` | **Partial** | the `mcp_list` binding and the palette both dispatch `/mcp` (tui.py:4681) — a textual server/tool report (`skills.mcp_report`), not opencode's interactive dialog |
-| Theme dialog / themes | `dialog-theme-list.tsx` | **No** | 3 semantic colours only |
+| Theme dialog / themes | `dialog-theme-list.tsx` | **Partial** | Default, light and monochrome styles via config. No picker. |
 | Skill dialog | `dialog-skill.tsx` | **No** | `prompt_skills` is in `UNAVAILABLE_BINDINGS` |
 | Variant dialog | `dialog-variant.tsx` | **Partial** | effort cycles with `ctrl+t` and is set with `/effort`; no list dialog |
 | Workspace / worktree / stash dialogs | several | **n/a / No** | |
@@ -215,7 +213,7 @@ Verified by rendering the real program with `tests/render_tui.py`.
 | Persistent session store | yes | **Yes** | SQLite, `session.py` (1649 lines) |
 | Auto title from the first message | yes | **Yes** | |
 | List / resume / rename / delete | yes | **Yes** | |
-| Archive | yes | **Partial** | `/archive` works; `unarchive()` still has no caller and no UI |
+| Archive | yes | **Yes** | `/archive` hides a session. Find it with `haikode session list --all` and restore it with `haikode session unarchive <id>`. |
 | Full-text search over message bodies | yes | **Yes** | `SessionStore.search()`; the `session_history` tool (session.py:1545, registered) also lets the *model* list and read past sessions |
 | Revert / undo file changes | `session/revert.ts` + git snapshots | **Yes** | checkpoint + per-file original text (`NULL` = did not exist); `/undo` restores and deletes created files, and fails closed while persistence is broken (`turn.undo_available`) |
 | Redo | yes (`messages_redo`) | **No** | binding is reported unavailable; no handler |
@@ -245,7 +243,7 @@ Verified by rendering the real program with `tests/render_tui.py`.
 | Feature | opencode | haikode | Evidence |
 |---|---|---|---|
 | Runs on Haiku at all | **No** | **Yes** | that is the project |
-| Zero runtime dependencies | no (Bun) | **Yes** | stdlib only, Python 3.10 |
+| Zero runtime dependencies | no (Bun) | **Yes** | stdlib only, Python 3.14 preferred with 3.10 support |
 | `.hpkg` package | no | **Yes** | `scripts/build-hpkg.sh`; release packages are built and `package list`-verified on physical x86_64 and x86_gcc2 machines |
 | Deskbar entry, MIME signature | no | **Yes** | via the package |
 | OS keyring for secrets | no | **Yes** | BKeyStore |
@@ -257,35 +255,27 @@ Verified by rendering the real program with `tests/render_tui.py`.
 The four fully dead modules of the last audit — `mcp.py`, `lsp.py`,
 `providers/gemini.py`, `haiku.py` — are gone from this table as modules:
 the first three are wired (§9, §2) and `haiku.py` has its first production
-caller. What remains dead, verified by grep and pinned by the audit's four
-deliberate failures:
+caller. The following gaps remain.
 
 | File | Lines | What is still lost |
 |---|---|---|
 | `haikode/haiku.py` | 494 | everything except `copy_attributes()`: notifications after a long run, Tracker integration, native alerts, BFS attributes on exported transcripts |
 
-Plus these individually dead entry points inside otherwise-live modules:
+Other gaps remain outside the audit's name-based checks.
 
 | Symbol | Consequence |
 |---|---|
-| `palette.build_default_palette` / `DEFAULT_COMMANDS` / `resolve_handler` | the TUI's own palette now carries every slash command, but this curated table is still never consulted, and 9 of its ids have no named palette action (pinned: `PaletteDefaultCommandSetIsUsed`, 2 failures) |
-| `palette.move_to` / `page_count` / `selected_positions` / `unregister` / `select_list` | dead widget helpers |
-| `models.probe` | no "test this endpoint" action |
-| `ModelCatalog.cycle_favourite` | `model_cycle_favorite` remains in `UNAVAILABLE_BINDINGS` |
-| `usage.estimate_cost` | no cost in currency; no price table anywhere |
-| `keybind.bindings_for` / `help_rows` | the help dialog builds its own rows |
-| `Session.unarchive` | archiving is one-way |
-| `Session.set_tokens` | dead setter |
-| `Session.needs_compaction` | vestigial wrapper — the live decision is `context.needs_compaction()`, taken on every request |
-| `CustomCommand.agent` / `.model` | command frontmatter silently ignored |
-| project-config `theme`, `username` | validated but not consumed (`theme` is pinned by `ProjectConfigKeysThatGoNowhere`) |
+| `CommandPalette.unregister` | No live command removal |
+| `models.probe` | No action to test an endpoint |
+| `Session.needs_compaction` | The live decision uses `context.needs_compaction()` |
+| `CustomCommand.agent` / `.model` | Command frontmatter ignored |
+| Project-config `username` | Validated but unused |
 
-The four deliberate failures in `tests/test_wiring_audit.py` are exactly this
-inventory's guard: `NoDeadPublicFunctions` (the symbol list above),
-`PaletteDefaultCommandSetIsUsed` ×2, and
-`ProjectConfigKeysThatGoNowhere.test_theme_is_consumed`. When one of them
-starts passing, delete its row here. `VERIFICATION.md` is the platform evidence
-record; this file remains the parity inventory.
+The command dialog uses the palette's selection, paging and match details.
+Help reflects configured shortcuts, including optional favourite cycling.
+Session forks preserve recorded token counts. The public-function and theme
+checks in `tests/test_wiring_audit.py` pass without exemptions.
+See `VERIFICATION.md` for platform evidence.
 
 ---
 
@@ -295,9 +285,8 @@ Ordered by *user-visible harm per unit of work*, not by size. The former top
 four — TUI session persistence, the empty command palette, unconnected MCP and
 unconnected LSP — are fixed and verified above.
 
-1. **No price table.** Context windows now come from the endpoints, but cost
-   reporting is token-only: `usage.estimate_cost()` is written and dead, and
-   there is no models.dev-equivalent pricing data to feed it.
+1. **No price table.** Session estimates require explicit rates. There is no
+   automatic model-specific pricing for sessions that switch providers.
 
 2. **Shell mode and attachments.** opencode's prompt accepts a `!` prefix for
    a shell command and image/file attachments; haikode's prompt has neither
@@ -310,10 +299,8 @@ unconnected LSP — are fixed and verified above.
    vision-incapable model that is handed an image will refuse it with the
    provider's own error.
 
-3. **Themes.** `theme` is accepted in config and never read; there is no theme
-   dialog and only 3 semantic colours. Pinned as a deliberate audit failure so
-   it cannot be quietly forgotten. `username` remains in the same
-   validated-but-unread state; `shell` is wired to the bash tool.
+3. **Theme picker.** Changing the theme requires editing config and running
+   `/reload`. The `username` setting remains unused.
 
 4. **Missing TUI features with existing keybind names:** external editor
    (`ctrl+x e`), message copy (`<leader>y`) and redo (`<leader>r`). They are
@@ -326,28 +313,23 @@ unconnected LSP — are fixed and verified above.
 6. **Custom command `agent:` / `model:` frontmatter is ignored.** Documented in
    the file format, parsed, dropped by `dispatch()`.
 
-7. **Archiving is one-way.** `unarchive()` still has no caller. Manual
-   compaction, by contrast, can now be reversed with `/compact undo`.
+7. **Restoring archived sessions in the TUI.** Restore is available from the
+   CLI. The session picker has no archived view.
 
 8. **The desktop asker cannot answer the `question` tool.** REPL and TUI now
    fill `metadata["answers"]`; the desktop NDJSON protocol still only
    approves or rejects, so a question there degrades to "Unanswered".
 
-9. **The curated palette table has diverged.** The TUI palette is full now,
-   but `palette.DEFAULT_COMMANDS` — the opencode-shaped command map — is
-   still unused, and 9 declared ids have no named palette action. Hygiene,
-   pinned by two audit failures.
-
-10. **The Haiku integration module is mostly unused.** BFS attributes now
+9. **The Haiku integration module is mostly unused.** BFS attributes now
     survive file edits, but notifications after a long run, attributes on
     exported transcripts, Tracker and native alerts — the things that make
     this feel like a Haiku application rather than a port — are written and
     never called.
 
-11. **Fork-from-a-message and the session timeline.** `/fork` copies a whole
+10. **Fork-from-a-message and the session timeline.** `/fork` copies a whole
     session; opencode can branch from any message and show a timeline.
 
-12. **Websearch, code-mode, external-directory, formatters, plugins.**
+11. **Websearch, code-mode, external-directory, formatters, plugins.**
     Genuinely absent; none of them is load-bearing for "replace opencode on
     Haiku".
 

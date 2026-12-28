@@ -1123,7 +1123,9 @@ class Agent:
                      "model": self.model,
                      "blocks": reasoning_blocks} if reasoning_blocks else {}
         self.messages.append(Msg(role="assistant", content=text,
-                                 tool_calls=calls, reasoning=reasoning))
+                                 tool_calls=calls, reasoning=reasoning,
+                                 output_tokens=(self.usage.latest.output_tokens or None)
+                                 if usage_seen else None))
         return text, calls, stop_reason
 
     # --- tool execution -------------------------------------------------

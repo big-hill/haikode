@@ -20,6 +20,7 @@ same checkpoints and obeys the same permissions as a run in the TUI.
 
 import io
 import json
+import math
 import sys
 import time
 from contextlib import redirect_stdout
@@ -104,8 +105,13 @@ def copy_session(store, session, cwd: str = "", provider: str = "",
                                model or session.model, session.title or "")
     forked.set_route(forked.provider, forked.model,
                      getattr(session, "agent_name", "") or "")
-    for message in session.messages:
-        forked.append(message)
+    # A compaction leaves gaps in the original sequence numbers. Apply
+    # recorded counts to the new ids and leave estimated rows unmarked.
+    counts = session.recorded_tokens()
+    for index, message in enumerate(session.messages):
+        seq = forked.append(message)
+        if counts and session.seqs[index] in counts:
+            forked.set_tokens(seq, counts[session.seqs[index]])
     return forked
 
 
@@ -248,7 +254,7 @@ class REPL:
         self.permissions = Permissions(
             config=config,
             asker=terminal_asker if sys.stdin.isatty() else None,
-            auto_approve=auto_approve or yolo,
+            auto_approve=auto_approve,
             yolo=yolo)
         # The turn lifecycle (sessions, checkpoints, persistence) lives in one
         # place so the TUI runs the same one; main.py hands this very object to
@@ -577,7 +583,7 @@ class REPL:
             ("compact", self._cmd_compact, "fold old messages into a summary"),
             ("undo", self._cmd_undo, "revert file changes from the last run"),
             ("todos", self._cmd_todos, "show the current todo list"),
-            ("cost", self._cmd_cost, "show token usage"),
+            ("cost", self._cmd_cost, "show usage or estimate at supplied USD rates per million tokens"),
             ("init", self._cmd_init, "write AGENTS.md and haikode.json"),
             ("update", self._cmd_update,
              "check for a newer haikode and install it"),
@@ -620,6 +626,10 @@ class REPL:
         way to say "empty this" that is not "rebuild everything".
         """
         self.agent.clear()
+        self.permissions.clear_session_grants()
+        active = getattr(self.agent, "permissions", None)
+        if active is not None and active is not self.permissions:
+            active.clear_session_grants()
         self.turn.reset()
 
     def _cmd_clear(self, arg):
@@ -806,14 +816,19 @@ class REPL:
     def _cmd_logout(self, arg):
         if not arg:
             return "Usage: /logout <provider>"
+        if arg not in self.config.data.get("providers", {}):
+            return f"Unknown provider '{arg}'."
         self.config.clear_api_key(arg)
-        # Removing the file is not enough: the live provider holds what it
-        # read, so without this the session keeps working as the account it
-        # was just logged out of.
-        invalidate = getattr(getattr(self.agent, "provider", None),
-                             "invalidate_auth", None)
-        if callable(invalidate):
-            invalidate()
+        if arg == self.provider_name:
+            # API-key clients hold the key they were built with. Subscription
+            # clients instead load tokens on demand and can drop their cache.
+            invalidate = getattr(self.agent.provider, "invalidate_auth", None)
+            if callable(invalidate):
+                invalidate()
+            else:
+                self._rebuild_agent()
+        if self.config.key_source(arg) == "env":
+            return f"Saved credentials for {arg} removed. An environment key is still active."
         return f"Credentials for {arg} removed."
 
     def _cmd_keys(self, arg):
@@ -1033,11 +1048,9 @@ class REPL:
         else:
             return "Usage: /yolo [on|off]"
         self.permissions.yolo = state
-        self.permissions.auto_approve = state or self.permissions.auto_approve
         agent_perms = getattr(self.agent, "permissions", None)
         if agent_perms is not None and agent_perms is not self.permissions:
             agent_perms.yolo = state
-            agent_perms.auto_approve = state or agent_perms.auto_approve
         if self.commands is not None:
             self.commands.trusted = True if state else None
             self.commands.load_custom(self.cwd)
@@ -1059,8 +1072,26 @@ class REPL:
         return "\n".join(detail_lines(self.agent.usage, self.agent.context_state()))
 
     def _cmd_cost(self, arg):
-        from .usage import summary_line
-        return summary_line(self.agent.usage, self.agent.context_state())
+        from .usage import format_cost, summary_line
+        tracker = self.agent.usage
+        summary = summary_line(tracker, self.agent.context_state())
+        if not arg.strip():
+            return summary
+        # Explicit rates apply to the whole session. Never reprice earlier
+        # turns using whichever model happens to be active now.
+        try:
+            rates = [float(value) for value in arg.split()]
+        except ValueError:
+            rates = []
+        if len(rates) not in (2, 4) or not all(math.isfinite(r) and r >= 0 for r in rates):
+            return "Usage: /cost INPUT OUTPUT [CACHE_READ CACHE_WRITE] (USD per million tokens)"
+        pricing = dict(zip(("input", "output", "cache_read", "cache_write"), rates))
+        estimate = tracker.estimate_cost(pricing)
+        if not math.isfinite(estimate):
+            return "[error] cost estimate out of range"
+        note = " (cache excluded)" if len(rates) == 2 and (
+            tracker.session.cache_read or tracker.session.cache_write) else ""
+        return f"{summary}\nSession estimate at supplied rates: {format_cost(estimate)}{note}"
 
     # --- memory ---
 
@@ -1397,12 +1428,16 @@ class REPL:
             # written, so "nothing to undo" would be a lie.
             return "[error] " + self.turn.persistence_notice()
         try:
+            before = len(session.messages)
             restored = session.revert_last()
         except Exception as e:
             return f"[error] {e}"
-        if not restored:
+        # A text-only turn has a checkpoint but no file snapshots.
+        if not restored and len(session.messages) == before:
             return "Nothing to undo."
         self.agent.messages = list(session.messages)
+        if not restored:
+            return "Reverted the last turn (no files changed)."
         return "Reverted:\n" + "\n".join(f"  {p}" for p in restored)
 
     def _cmd_todos(self, arg):

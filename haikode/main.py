@@ -295,6 +295,9 @@ def session_command(argv) -> int:
     imports.add_argument("--title", default="")
     imports.add_argument("-C", "--directory", default="")
 
+    restore = sub.add_parser("unarchive", help="restore an archived session to the list")
+    restore.add_argument("id")
+
     delete = sub.add_parser("delete", help="delete a session and its snapshots")
     delete.add_argument("id")
 
@@ -378,6 +381,11 @@ def _run_session_command(store, args) -> int:
 
     if args.command == "export":
         return _export_session(session, args.format, args.output)
+
+    if args.command == "unarchive":
+        session.unarchive()
+        print("Unarchived %s" % session.id)
+        return EXIT_OK
 
     if args.command == "delete":
         store.delete(session.id)
@@ -794,7 +802,7 @@ Sub-commands:
   haikode doctor [DIR]               check this machine's setup
   haikode login <provider>           store an API key / sign in
   haikode provider [list|add|remove|default]
-  haikode session [list|show|export|import|delete|rename|fork]
+  haikode session [list|show|export|import|unarchive|delete|rename|fork]
   haikode models [PROVIDER]          what the configured providers offer
   haikode agent [NAME]               what agents this directory has
   haikode export [ID]  /  haikode import FILE

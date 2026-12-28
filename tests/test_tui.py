@@ -989,6 +989,19 @@ class DialogRenderTests(unittest.TestCase):
         self.assertIn("Favourite ctrl+f", text)
         self.assertTrue(text.rstrip().endswith("1/2"))
 
+    def test_footer_explains_detail_matches_and_tracks_page_after_resize(self):
+        dialog = self.build()
+        dialog.set_text("fresh")
+        runs = dialog_footer_runs(dialog, 50, UNICODE)
+        self.assertIn("matched details", "".join(t for t, _ in runs))
+        dialog.set_text("")
+        dialog_view(dialog, 50, 5, UNICODE)
+        dialog.select.page(1)
+        view = dialog_view(dialog, 50, 5, UNICODE)
+        self.assertIn("page 2/2", "".join(t for t, _ in view.rows[-1]))
+        view = dialog_view(dialog, 50, 10, UNICODE)
+        self.assertNotIn("page", "".join(t for t, _ in view.rows[-1]))
+
     def test_footer_message_replaces_the_counter(self):
         dialog = self.build()
         dialog.message = "favourited"
@@ -1115,7 +1128,7 @@ class FormDialogTests(unittest.TestCase):
             form.handle(KeyEvent(key=char), keymap)
         self.assertEqual(form.values()["name"], "zed")
 
-    def test_down_moves_between_fields_and_wraps(self):
+    def test_arrows_and_tab_move_between_fields_and_wrap(self):
         form = self.form()
         keymap = keybind.Keymap()
         form.handle(KeyEvent(key="down"), keymap)
@@ -1123,6 +1136,10 @@ class FormDialogTests(unittest.TestCase):
         form.handle(KeyEvent(key="up"), keymap)
         self.assertEqual(form.field.name, "name")
         form.handle(KeyEvent(key="up"), keymap)
+        self.assertEqual(form.field.name, "requires_key")
+        form.handle(KeyEvent(key="tab"), keymap)
+        self.assertEqual(form.field.name, "name")
+        form.handle(KeyEvent(key="tab", shift=True), keymap)
         self.assertEqual(form.field.name, "requires_key")
 
     def test_space_toggles_a_boolean_field(self):

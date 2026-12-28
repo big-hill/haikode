@@ -327,6 +327,40 @@ class SessionStoreTests(unittest.TestCase):
         self.assertEqual(target.read_text(), "v1\n")
         self.assertEqual(session.messages, [])
 
+    def test_legacy_snapshot_cannot_undo_several_unmarked_turns(self):
+        session = self.new_session()
+        target = self.root / "file"
+        target.write_text("edited")
+        session.record_snapshot(str(target), "before")
+        for prompt in ("edit", "explain"):
+            session.append(Msg(role="user", content=prompt))
+            session.append(Msg(role="assistant", content="ok"))
+        self.store._write("UPDATE messages SET display = '{}' WHERE session_id = ?",
+                          (session.id,))
+        loaded = self.store.load(session.id)
+        with self.assertRaisesRegex(ValueError, "turn boundary"):
+            loaded.revert_last()
+        self.assertEqual(len(self.store.load(session.id).messages), 4)
+        self.assertEqual(target.read_text(), "edited")
+
+    def test_undo_distinguishes_steering_from_an_older_clients_later_turn(self):
+        session = self.new_session()
+        session.checkpoint()
+        session.append(Msg(role="user", content="first"))
+        session.append(Msg(role="assistant", content="ok"))
+        session.checkpoint()
+        session.append(Msg(role="user", content="second"))
+        session.append(Msg(role="user", content="steered during second"))
+        session.append(Msg(role="assistant", content="done"))
+        loaded = self.store.load(session.id)
+        self.assertEqual(loaded.last_checkpoint(), 2)
+        # An earlier client appends without adding turn metadata.
+        loaded.append(Msg(role="user", content="third"))
+        loaded.append(Msg(role="assistant", content="done"))
+        with self.assertRaisesRegex(ValueError, "turn boundary"):
+            self.store.load(session.id).revert_last()
+        self.assertEqual(len(self.store.load(session.id).messages), 7)
+
     def test_revert_preserves_file_permissions(self):
         script = self.root / "build.sh"
         script.write_text("#!/bin/sh\noriginal\n")

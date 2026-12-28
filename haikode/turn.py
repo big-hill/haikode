@@ -40,7 +40,7 @@ TURN = "turn"      # expands into a prompt: goes through run_turn()
 # seconds per provider.
 ASYNC_COMMANDS = frozenset({
     "model", "models", "provider", "providers", "keys", "logout", "status",
-    "update", "resume", "fork",
+    "update", "resume", "fork", "compact",
 })
 # /login prompts for a secret. In a curses front end stdin belongs to the
 # screen, so the prompt would be invisible and the app would look hung.
