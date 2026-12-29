@@ -1,0 +1,5 @@
+{"type": "run", "time": 1790025769.617, "session": "", "prompt": "test", "provider": "ollama", "model": "gpt-oss:120b", "agent": "build", "cwd": "/Users/rooparevalli/haikode"}
+{"type": "error", "time": 1790025769.752, "session": "", "source": "provider", "message": "Authentication failed (ollama) (HTTP 401). The API key is missing, invalid or not allowed to use gpt-oss:120b: Unauthorized", "kind": "auth", "retryable": false}
+{"type": "usage", "time": 1790025769.753, "session": "", "input": 0, "output": 0, "reasoning": 0, "cache_read": 0, "cache_write": 0, "total": 0, "cost": 0.0}
+{"type": "error", "time": 1790025769.753, "session": "", "source": "turn", "message": "ProviderFailure(ollama): Authentication failed (ollama) (HTTP 401). The API key is missing, invalid or not allowed to use gpt-oss:120b: Unauthorized", "kind": "turn", "retryable": false}
+{"type": "done", "time": 1790025769.753, "session": "", "text": "", "interrupted": false, "error": "ProviderFailure(ollama): Authentication failed (ollama) (HTTP 401). The API key is missing, invalid or not allowed to use gpt-oss:120b: Unauthorized", "denied": [], "limited": false, "persisted": false, "exit": 1}

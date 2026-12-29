@@ -568,8 +568,102 @@ def split_model(value: str):
     return "", (value or "").strip()
 
 
+def _sanitize_url(url: str) -> str:
+    """Sanitize a URL by removing userinfo (passwords) and query parameters."""
+    if not url:
+        return ""
+    import urllib.parse
+    try:
+        parsed = urllib.parse.urlparse(url)
+        # Rebuild netloc without userinfo (username:password@)
+        netloc = parsed.hostname or ""
+        if parsed.port:
+            netloc += f":{parsed.port}"
+        # Rebuild URL without userinfo and query
+        sanitized = urllib.parse.urlunparse((
+            parsed.scheme,
+            netloc,
+            parsed.path,
+            "",  # params
+            "",  # query (strip tokens)
+            ""   # fragment
+        ))
+        return sanitized
+    except Exception:
+        return url
+
+
+def show_splash_screen(config: Config, provider_name: str, model: str, verbose: bool = False,
+                       json_mode: bool = False):
+    """Show the startup splash screen with connection diagnostics."""
+    if not verbose:
+        return
+
+    from .runtime import provider_status
+
+    prov = config.data.get("providers", {}).get(provider_name, {})
+    base_url = prov.get("base_url", "")
+    dialect = prov.get("dialect", "openai")
+    auth_status = provider_status(config, provider_name)
+    key_source = config.key_source(provider_name)
+
+    # Get the ASCII wordmark
+    try:
+        from .tui import wordmark_rows, Glyphs
+        glyphs = Glyphs.detect()
+        wordmark = wordmark_rows(glyphs.unicode_ok)
+        wordmark_lines = []
+        for row in wordmark:
+            line = "".join(text for text, _ in row)
+            wordmark_lines.append(line)
+    except Exception:
+        wordmark_lines = [
+            "  _           _     _            _      ",
+            " | |_   __ _ (_)   | |__ ___  __| | ___ ",
+            " | ' \\ / _` || |   | / // _ \\/ _` |/ -_)",
+            " |_||_|\\__,_||_|   |_\\_\\\\___/\\__,_|\\___|",
+        ]
+
+    # Connection diagnostics - sanitize URL
+    import urllib.parse
+    parsed_url = urllib.parse.urlparse(base_url) if base_url else None
+    host = parsed_url.hostname if parsed_url else "unknown"
+    if parsed_url and parsed_url.port:
+        host += f":{parsed_url.port}"
+    scheme = parsed_url.scheme if parsed_url else "unknown"
+    sanitized_base_url = _sanitize_url(base_url)
+
+    # Build splash screen output
+    lines = []
+    lines.append("")
+    lines.append("  " + "=" * 70)
+    for line in wordmark_lines:
+        lines.append(f"  {line}")
+    lines.append("  " + "=" * 70)
+    lines.append("")
+    lines.append("  Connection Diagnostics:")
+    lines.append(f"    Provider:     {provider_name}")
+    lines.append(f"    Model:        {model or '(provider default)'}")
+    lines.append(f"    Dialect:      {dialect}")
+    lines.append(f"    Base URL:     {sanitized_base_url}")
+    lines.append(f"    Host:         {host}")
+    lines.append(f"    Scheme:       {scheme}")
+    lines.append(f"    Auth:         {auth_status}")
+    lines.append(f"    Key Source:   {key_source}")
+    lines.append("")
+    lines.append("  " + "=" * 70)
+    lines.append("")
+
+    output = "\n".join(lines)
+    # In JSON mode, write to stderr to avoid corrupting stdout JSON stream
+    if json_mode:
+        print(output, file=sys.stderr)
+    else:
+        print(output)
+
+
 def build_repl(config: Config, args, cwd: str,
-               report: Optional[Callable[[str], Any]] = None):
+                report: Optional[Callable[[str], Any]] = None):
     """The one place the CLI flags become a REPL, shared by every front-end.
 
     `report` receives the startup notices (resumed, forked). It defaults to
@@ -582,6 +676,7 @@ def build_repl(config: Config, args, cwd: str,
     startup_provider = args.provider or provider
     startup_model = model
     startup_agent = args.agent
+
     # Resolve the saved route before touching credentials for a default
     # provider that may no longer be usable. The REPL owns its store later.
     if args.session or args.resume:
@@ -604,6 +699,8 @@ def build_repl(config: Config, args, cwd: str,
                 raise ValueError("cannot read saved session: %s" % exc) from exc
             finally:
                 store.close()
+
+    # Build the REPL (which builds the agent with the final provider/model)
     factory = JSONREPL if getattr(args, "json", False) else REPL
     # Phase timing, printed with --print-logs. A user with several windows
     # reported occasionally slow starts; every phase measured fast in
@@ -654,6 +751,10 @@ def build_repl(config: Config, args, cwd: str,
         say(repl.fork_session())
     if getattr(args, "title", ""):
         repl.set_title(args.title)
+
+    # Show splash screen after session resolution with final provider/model
+    show_splash_screen(config, repl.provider_name, repl.model,
+                       getattr(args, "verbose", False), getattr(args, "json", False))
     return repl
 
 
@@ -779,6 +880,8 @@ def build_parser() -> argparse.ArgumentParser:
                              "(implies --no-tui); see the schema in repl.py")
     parser.add_argument("--print-logs", action="store_true",
                         help="print configuration warnings to stderr")
+    parser.add_argument("-v", "--verbose", action="store_true",
+                        help="show startup splash screen with connection diagnostics")
     parser.add_argument("--no-tui", action="store_true",
                         help="use the plain REPL instead of the curses TUI")
     parser.add_argument("--yes", action="store_true",

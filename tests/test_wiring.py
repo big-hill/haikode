@@ -16,7 +16,7 @@ import shutil
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stdout, redirect_stderr
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -821,6 +821,72 @@ class TestCLIFlags(WiringTestCase):
         finally:
             sys.stderr = real
         self.assertIn("config", stderr.getvalue())
+
+    def test_verbose_flag_parses(self):
+        args = self.parse(["--verbose"])
+        self.assertTrue(args.verbose)
+        args = self.parse(["-v"])
+        self.assertTrue(args.verbose)
+
+    def test_verbose_outputs_to_stderr_in_json_mode(self):
+        """--verbose --json should write splash to stderr, not stdout."""
+        args = self.parse(["--verbose", "--json"])
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            main_mod.build_repl(self.config, args, self.dir)
+        stdout_val = stdout.getvalue()
+        stderr_val = stderr.getvalue()
+        # build_repl doesn't emit JSON (that happens on run/send)
+        # but splash should go to stderr in JSON mode
+        self.assertEqual(stdout_val, "")
+        self.assertIn("Connection Diagnostics", stderr_val)
+        self.assertIn("ollama", stderr_val)  # default provider
+
+    def test_splash_shows_final_provider_model_after_session_resume(self):
+        """With --session, splash should show the session's provider/model."""
+        from haikode.schema import Msg
+        db = Path(self.home, "sessions.db")
+        with patch.object(session_mod, "default_db_path", lambda: db):
+            store = session_mod.SessionStore()
+            # Create a session with a specific provider/model
+            session = store.new_session(self.dir, "openai", "gpt-4o", "Test session")
+            session.append(Msg(role="user", content="earlier"))
+            args = self.parse(["--verbose", "--session", session.id])
+            stdout = io.StringIO()
+            stderr = io.StringIO()
+            with redirect_stdout(stdout), redirect_stderr(stderr):
+                main_mod.build_repl(self.config, args, self.dir)
+        stdout_val = stdout.getvalue()
+        # Splash goes to stdout in non-JSON mode
+        self.assertIn("Provider:     openai", stdout_val)
+        self.assertIn("Model:        gpt-4o", stdout_val)
+
+    def test_verbose_off_produces_no_splash(self):
+        """Without --verbose, no splash screen should appear."""
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            args = self.parse(["--no-tui"])
+            main_mod.build_repl(self.config, args, self.dir)
+        stdout_val = stdout.getvalue()
+        stderr_val = stderr.getvalue()
+        self.assertNotIn("Connection Diagnostics", stdout_val)
+        self.assertNotIn("Connection Diagnostics", stderr_val)
+        self.assertNotIn("haikode", stdout_val)
+
+    def test_sanitize_url_strips_credentials_and_query(self):
+        from haikode.main import _sanitize_url
+        self.assertEqual(_sanitize_url("https://user:pass@api.example.com/v1"),
+                         "https://api.example.com/v1")
+        self.assertEqual(_sanitize_url("https://api.example.com/v1?token=secret123"),
+                         "https://api.example.com/v1")
+        self.assertEqual(_sanitize_url("https://user:pass@api.example.com/v1?token=secret#frag"),
+                         "https://api.example.com/v1")
+        self.assertEqual(_sanitize_url("https://api.example.com/v1"),
+                         "https://api.example.com/v1")
+        self.assertEqual(_sanitize_url("http://localhost:11434/v1"),
+                         "http://localhost:11434/v1")
 
 
 class TestTUIFactoryContract(WiringTestCase):
